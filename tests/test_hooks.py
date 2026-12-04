@@ -268,6 +268,20 @@ class ReferenceTransaction(HookCase):
         self.git("checkout", "-q", "-b", "task/other", "main")  # only main and profile branches are gated
         self.assertEqual(self.merge("task/work").returncode, 0)
 
+    def test_a_branch_that_does_not_move_is_not_gated(self):
+        """`git stash` (its `reset --hard`) rewrites the branch with the value it has; with an unvetted merge at the
+        tip (here: overridden) the gate used to re-check it and refuse the stash. Moving the branch to it still is."""
+        self.assert_merged(self.merge(HW_GATE_OVERRIDE="the user said so"))
+        merged = self.head()
+        self.write("README.md", "work in progress\n")
+        self.git("add", "README.md")
+        self.git("stash", "-q")
+        self.assertEqual(self.head(PROFILE_BRANCH), merged)
+        self.git("stash", "pop", "-q")
+        self.git("reset", "-q", "--hard")
+        self.git("reset", "-q", "--hard", self.before)
+        self.assert_refused(self.git("reset", "-q", "--hard", merged, check=False))
+
     def test_main_is_gated_too(self):
         self.git("checkout", "-q", "main")
         before = self.head()
