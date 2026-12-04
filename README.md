@@ -479,9 +479,14 @@ herdr, the runtimes and `gh` (`tests/fakes/`) and a throwaway profile: they need
   your work data (usually a private one).
   <!-- test: test_hooks.py::PreCommit.test_a_profile_branch_takes_profile_and_core -->
 - Improving Herdwright: a change that helps any user is committed as a core-only commit, and `bin/hw-core-sync`
-  cherry-picks it onto `main`. To get others' improvements, update `main` (`git fetch && git branch -f main
-  origin/main`, or pull in a separate worktree), then `git merge main` on your profile branch.
-  <!-- test: test_hw_gates.py::CoreSyncCheckTests.test_check_lists_unsynced_core_commits_and_exits_1; test_hw_gates.py::MergeHookTests.test_merging_main_into_the_profile_branch_is_not_gated -->
+  cherry-picks it onto `main`. When a task branch merged your profile branch in to resolve a conflict, the commit
+  that conflicts on `main` takes your profile branch's version of the conflicted files, and one last commit, with the
+  merge commit's message, brings what the merge commit itself changed; the sync is refused, and `main` left as it
+  was, if `main` would then differ from your profile branch in a file it changed. To get others' improvements, update
+  `main` (`git fetch && git branch -f main origin/main`, or pull in a separate worktree), then `git merge main` on your
+  profile branch. The merge gate reads verdicts from `profile/db/hw.db` in the checkout, so commit the profile before
+  a stash: `git stash` rolls the database back.
+  <!-- test: test_hw_gates.py::CoreSyncCheckTests.test_check_lists_unsynced_core_commits_and_exits_1; test_hw_gates.py::MergeHookTests.test_merging_main_into_the_profile_branch_is_not_gated; test_hw_gates.py::CoreSyncMergeResolutionTests.test_apply_takes_the_resolution_of_a_merge_commit_for_a_conflicting_pick; test_hw_gates.py::CoreSyncMergeResolutionTests.test_apply_refuses_when_main_would_differ_outside_what_merge_commits_changed; test_hooks.py::ReferenceTransaction.test_a_branch_that_does_not_move_is_not_gated -->
 
 ## Public remotes
 
