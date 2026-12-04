@@ -10,7 +10,9 @@
 while read -r old new ref; do
   case "$ref" in refs/heads/main|refs/heads/profile/*) ;; *) continue ;; esac
   case "$new" in *[!0]*) ;; *) continue ;; esac   # a deletion
-  # the branch keeps its value (`git stash` and `git reset --hard` rewrite it so): nothing arrives
+  # the branch keeps its value (`git stash` and `git reset --hard` rewrite it so; `git checkout -B` sends no old value,
+  # so compare with the value it still has): nothing arrives
+  case "$old" in *[!0]*) ;; *) old=$(git rev-parse --verify --quiet "$ref") ;; esac
   [ "$old" = "$new" ] && continue
   parents=$(git rev-list --no-walk --parents -n 1 "$new" 2>/dev/null | cut -s -d' ' -f3-)
   for head in $parents; do   # parents after the first: what was merged in

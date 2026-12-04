@@ -279,6 +279,8 @@ class ReferenceTransaction(HookCase):
         self.assertEqual(self.head(PROFILE_BRANCH), merged)
         self.git("stash", "pop", "-q")
         self.git("reset", "-q", "--hard")
+        self.git("checkout", "-q", "-B", PROFILE_BRANCH, "HEAD")  # git sends this update without the old value
+        self.assertEqual(self.head(PROFILE_BRANCH), merged)
         self.git("reset", "-q", "--hard", self.before)
         self.assert_refused(self.git("reset", "-q", "--hard", merged, check=False))
 

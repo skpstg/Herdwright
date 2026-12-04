@@ -760,6 +760,18 @@ class CoreSyncMergeResolutionTests(unittest.TestCase):
         r = self.sync()
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("cherry-pick onto main failed and was aborted; main is unchanged", r.stderr)
+        self.assertIn("main has commits profile/me has not merged", r.stderr)
+        self.assertEqual(self.git("rev-parse", "main").stdout.strip(), main_before)
+
+    def test_a_conflict_no_merge_commit_resolved_is_aborted_when_main_is_merged(self):
+        skipped = self.commit("Core S, never for main", {"a": "S\n2\n3\n"})
+        r = subprocess.run(["python3", str(self.script), "--apply", "--skip", skipped[:9]], capture_output=True,
+                           text=True, cwd=self.repo)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)  # S stays off main; main is merged back
+        self.commit("Core E", {"a": "E\n2\n3\n"})  # conflicts on main, which lacks S; no merge commit resolved it
+        main_before = self.git("rev-parse", "main").stdout.strip()
+        r = self.sync()
+        self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("no merge commit on profile/me since the last sync changed a", r.stderr)
         self.assertEqual(self.git("rev-parse", "main").stdout.strip(), main_before)
 
@@ -771,6 +783,54 @@ class CoreSyncMergeResolutionTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.git("show", "main:c").stdout, "1\n2\n3\n4\n5\n")
         self.assertEqual(self.git("show", "main:x").stdout, "e\n")
+
+    def main_ahead(self, files):
+        """main gets a change the profile branch has not merged back (e.g. `git branch -f main origin/main`)."""
+        self.git("checkout", "-q", "main")
+        self.commit("upstream change fetched into main", files)
+        self.git("checkout", "-q", "profile/me")
+        return self.git("rev-parse", "main").stdout.strip()
+
+    def test_a_conflict_is_not_resolved_over_mains_unmerged_change(self):
+        main_before = self.main_ahead({"a": "A\n2\nU\n"})
+        self.task_merged_with_a_resolution({"a": "AB\n2\n3\n"})
+        r = self.sync()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("cherry-pick onto main failed and was aborted; main is unchanged", r.stderr)
+        self.assertIn("main has commits profile/me has not merged, so its version is not the reviewed result: merge "
+                      "main into profile/me, then rerun", r.stderr)
+        self.assertEqual(self.git("rev-parse", "main").stdout.strip(), main_before)
+
+    def test_a_merge_commits_change_is_not_carried_over_mains_unmerged_change(self):
+        main_before = self.main_ahead({"x": "x\nU\n"})
+        self.task_merged_with_a_resolution({"a": "AB\n2\n3\n", "x": "x2\n"})
+        r = self.sync()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("main has commits profile/me has not merged", r.stderr)
+        self.assertEqual(self.git("rev-parse", "main").stdout.strip(), main_before)
+        self.assertEqual(self.git("show", "main:x").stdout, "x\nU\n")
+
+    def test_a_later_commit_on_a_resolved_path_keeps_its_own_commit(self):
+        self.task_merged_with_a_resolution({"a": "AB\n2\n3\n"})
+        self.commit("Core E", {"a": "AB\n2\nE\n"})
+        main_before = self.git("rev-parse", "main").stdout.strip()
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.core_diff(), [])
+        picked = self.git("log", "--format=%s", f"{main_before}..main").stdout.splitlines()
+        self.assertEqual(picked, ["Core E", "Core B"])
+        self.assertEqual(self.git("show", "main~1:a").stdout, "AB\n2\n3\n")  # B as M resolved it, without E
+        self.assertNotIn("already on main", r.stdout)
+        self.assertIn("cherry-picked 2 commit(s) onto main", r.stdout)
+
+    def test_a_conflict_left_to_a_skipped_commit_names_it(self):
+        self.task_merged_with_a_resolution({"a": "AB\n2\n3\n"})
+        skipped = self.commit("Core S, never for main", {"a": "AB\n2\nS\n"})
+        r = subprocess.run(["python3", str(self.script), "--apply", "--skip", skipped[:9]], capture_output=True,
+                           text=True, cwd=self.repo)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"a is also changed by {skipped[:9]}, skipped with --skip: taking the branch's version would "
+                      "bring it along", r.stderr)
 
     def test_a_result_that_would_carry_the_profile_is_refused(self):
         sync = _load.load("hw-core-sync")
