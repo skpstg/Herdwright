@@ -11,7 +11,9 @@ allow-listed permission prompts, nudges a worker that went idle without a block 
 repeat), and flags a usage limit and wakes me once. Each event it prints is
 `[E<id>] S<s> T<t> <agent> …` followed by the extracted text (Q-ids, PR, QA). So:
 
-1. **Read the event text once and trust it.** Don't re-read the worker's screen for what the event
+1. **Read `playbook.md` and `failure-modes.md` first**, once per session: they are not loaded at start, and their
+   lessons and guards are about handling workers.
+   **Read the event text once and trust it.** Don't re-read the worker's screen for what the event
    already contains. Un-acked events from an earlier crashed turn are shown again (`bin/hw start`
    lists them all).
 2. **Act on each kind:**
@@ -20,7 +22,10 @@ repeat), and flags a usage limit and wakes me once. Each event it prints is
    - `HW:DONE` → tell the user; consider `wrap-up`. A `⚠ PR with no real QA` line means send it back to
      QA first (the manual, directive 6); the task is not set to `pr_open` until QA is real. Whenever you send
      a worker's work back, log it: `bin/hw log T<id> "S<id> <why>" kind=sendback`
-     (a `ready-check` send-back says `ready-check` in the text).
+     (a `ready-check` send-back says `ready-check` in the text). An analyst or review task closes itself on its DONE
+     (`T<id> closed` in the event) unless a question of it is open: anything the user still owes after it (a draft
+     awaiting their OK to post, a report they must act on) is recorded with `bin/hw q add T<id> "<what>"`, so it stays
+     under "Waiting on you".
    - `USAGE LIMIT` → tell the user; the worker resumes by itself after the reset (check that it did).
    - `PROTOCOL LAPSE again` → read the worker's screen (`herdr agent read <agent> --source recent-unwrapped
      --lines 150`) and decide: re-prompt, ask the user, or treat as gone.

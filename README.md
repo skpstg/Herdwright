@@ -191,8 +191,9 @@ to a model. The tests show the manual says them; no test can promise a model fol
    <!-- test: test_hw_rename.py::OldNamesInACheckout.test_a_new_user_with_no_old_variable_is_still_sent_to_onboarding; test_hw_coordinator.py::StartTests.test_a_new_user_is_sent_to_onboarding_and_nothing_else_happens; test_hw_coordinator.py::StartTests.test_the_session_start_hook_sends_a_new_user_to_onboarding_whatever_the_first_message_is; test_hw_coordinator.py::StartTests.test_claude_code_runs_the_session_start_hook_once_and_once_per_start_file -->
 
    Every later session starts the same way, a restarted one too: the hook runs `bin/hw start`, which takes the
-   profile's lock for the session and prints the digest, and puts your profile, the lessons you taught and the
-   coordinator's playbook in the session's context before your first message (a file too long for a hook, over
+   profile's lock for the session and prints the digest, and puts your profile and the lessons you taught in the
+   session's context before your first message (the playbook and the failure modes are read when a spawn or a
+   watcher event is handled, by the skills of those moments) (a file too long for a hook, over
    10,000 characters, is named for the session to read instead). The hook runs at every kind of start, so a resumed,
    cleared or compacted session pays for `start` and these files again. A worker session gets none of this, and
    neither does a `claude` started in another folder. A `claude -p` run in this folder gets the digest but takes no
@@ -400,7 +401,7 @@ Review and QA by sessions that did not write the code, and the git hooks, do not
   refuses an OpenCode session that was not opened this way.
   <!-- test: test_hw_coordinator.py::KitTests.test_the_config_dir_holds_model_variant_permissions_instructions_and_the_guard; test_hw_coordinator.py::CommandTests.test_the_tui_opens_on_the_proven_session_and_the_server_and_record_end_with_it; test_hw_coordinator.py::CommandTests.test_a_session_whose_guard_is_not_live_is_never_opened; test_hw_coordinator.py::StartTests.test_start_refuses_an_opencode_session_the_coordinator_command_did_not_open -->
 - Session start is not a mechanism on OpenCode as it is on Claude Code. `bin/hw coordinator` loads your profile, your
-  lessons and the playbook into the session as instructions, but `bin/hw start` (onboarding for a new user; the lock
+  lessons into the session as instructions, but `bin/hw start` (onboarding for a new user; the lock
   and the digest) is run by the model on its first turn, because the manual tells it to. If the first answer shows no
   sign of it, say "run bin/hw start".
   <!-- note: the difference between the runtimes at session start; that the files are instructions: test_hw_coordinator.py KitTests.test_the_config_dir_holds_model_variant_permissions_instructions_and_the_guard -->
@@ -440,7 +441,7 @@ exists only on your profile branch. The hooks refuse a commit on `main` that tou
 | Path | What |
 |---|---|
 | `AGENTS.md` | The coordinator's manual, one for both runtimes (OpenCode reads it; Claude Code reads `CLAUDE.md`, which imports it) |
-| `playbook.md`, `failure-modes.md` | Lessons about tools and workflow, loaded with the manual |
+| `playbook.md`, `failure-modes.md` | Lessons about tools and workflow, read when a spawn or a watcher event is handled (`new-task`, `check-workers`) |
 | `.claude/skills/` | The coordinator's workflows: onboarding, new-task, check-workers, relay, wrap-up, learn |
 | `templates/` | The worker rules and the brief skeleton |
 | `bin/hw` | The task database and herdr session driver (`bin/hw help`) |

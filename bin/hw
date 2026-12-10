@@ -853,6 +853,20 @@ def pr_line(s):
             f" · mergeable {hwpr.mergeable_word(seen.get('mergeable'))} · polled {seen.get('at') or '?'}")
 
 
+def session_line(s, live):
+    """One session as `status --full` and `task show` print it; `live` is live_agents()."""
+    state = s["status"]
+    if s["status"] in ("running", "waiting_user") and s["pane_id"]:
+        a = live.get(s["pane_id"])
+        state += f" / agent {a['agent_status']}" if a else " / agent NOT FOUND"
+    pr = f" · PR {s['pr_url']}" if s["pr_url"] else ""
+    ext = " (external)" if s["external"] else ""
+    rt = (f" · {s['model']}" if s["model"] else "") + (f" ({s['effort']})" if s["effort"] else "")
+    u = claude_usage(s["worktree"], s["claude_session_id"])
+    usage = f" · {fmt_usage(u)}" if u else ""
+    return f"- S{s['id']}{ext} `{s['agent']}` {s['repo']} `{s['branch']}` ← `{s['base']}` · {state}{rt}{usage}{pr}"
+
+
 def render_status(conn, live=None):
     live = live if live is not None else live_agents()
     ledger = spend_rows()
@@ -877,16 +891,7 @@ def render_status(conn, live=None):
         if t["description"]:
             out.append(f"- {t['description']}")
         for s in conn.execute("SELECT * FROM sessions WHERE task_id=? ORDER BY id", (t["id"],)):
-            state = s["status"]
-            if s["status"] in ("running", "waiting_user") and s["pane_id"]:
-                a = live.get(s["pane_id"])
-                state += f" / agent {a['agent_status']}" if a else " / agent NOT FOUND"
-            pr = f" · PR {s['pr_url']}" if s["pr_url"] else ""
-            ext = " (external)" if s["external"] else ""
-            rt = (f" · {s['model']}" if s["model"] else "") + (f" ({s['effort']})" if s["effort"] else "")
-            u = claude_usage(s["worktree"], s["claude_session_id"])
-            usage = f" · {fmt_usage(u)}" if u else ""
-            out.append(f"- S{s['id']}{ext} `{s['agent']}` {s['repo']} `{s['branch']}` ← `{s['base']}` · {state}{rt}{usage}{pr}")
+            out.append(session_line(s, live))
             if s["pr_url"]:
                 out.append(pr_line(s))
         for plan in plan_files(conn, t["id"]):
@@ -928,6 +933,55 @@ def render_status(conn, live=None):
                      + (f" — {', '.join(prs)}" if prs else ""))
     lines.append("")
     return "\n".join(lines)
+
+
+def question_line(q, width=200):
+    """A question as lists show it: its first line, cut at `width`, with … when there is more (`q show` has it all)."""
+    lines = q["question"].splitlines() or [""]
+    first = lines[0][:width]
+    return first + (" …" if len(lines) > 1 or len(lines[0]) > width else "")
+
+
+def render_digest(conn):
+    """`status`: one line per open task (state, what it waits on, sessions as a count, the last event), the open
+    questions by their first line and the last few finished tasks. Every detail is in `status --full` and STATUS.md."""
+    lines = [f"Herdwright status {now()} (one line per task; every session, plan and event: `status --full` or STATUS.md)"]
+    qs = conn.execute("SELECT * FROM questions WHERE status='open' ORDER BY id").fetchall()
+    lines += ["Waiting on you:", *([f"  Q{q['id']} T{q['task_id'] or '-'} ({q['asked_at']}): {question_line(q)}" for q in qs]
+                                   or ["  nothing"])]
+    for header, states in TASK_GROUPS:
+        rows = conn.execute(f"SELECT * FROM tasks WHERE status IN ({','.join('?' * len(states))}) ORDER BY id", states)
+        lines.append(f"{header}:")
+        lines += [f"  {task_line(conn, t, qs)}" for t in rows] or ["  none"]
+    done = conn.execute("SELECT * FROM tasks WHERE status IN ('done','cancelled') ORDER BY updated_at DESC LIMIT 5")
+    lines.append("Recently finished (`status --full` for more):")
+    lines += [f"  T{t['id']} {t['status']} {t['updated_at']} {t['ticket'] or '-'} {t['title']}" for t in done] or ["  none"]
+    return "\n".join(lines)
+
+
+def task_line(conn, t, open_questions):
+    """One open task for the digest: what it waits on is the user (an open question), else its running sessions,
+    else its PR, else Herdwright."""
+    sessions = conn.execute("SELECT * FROM sessions WHERE task_id=? ORDER BY id", (t["id"],)).fetchall()
+    running = [s for s in sessions if s["status"] in ("running", "waiting_user")]
+    asked = [f"Q{q['id']}" for q in open_questions if q["task_id"] == t["id"]]
+    if asked:
+        waits = "you (" + ", ".join(asked) + ")"
+    elif running:
+        waits = ", ".join(running_session_word(s) for s in running)
+    else:
+        waits = "its PR" if t["status"] == "pr_open" else "Herdwright"
+    out = (f"T{t['id']} {t['status']} {t['ticket'] or '-'} {t['title']} · waits on {waits} · "
+           f"{len(running)} running/{len(sessions) - len(running)} closed sessions")
+    if e := conn.execute("SELECT * FROM events WHERE task_id=? ORDER BY id DESC LIMIT 1", (t["id"],)).fetchone():
+        out += f" · last {e['ts']} [{e['kind']}] {(e['text'].splitlines() or [''])[0][:120]}"
+    return out
+
+
+def running_session_word(s):
+    plans = session_plan_files(s)
+    done, todo = plan_progress(plans[0]) if plans else (0, 0)
+    return f"S{s['id']} {s['hat'] or 'build'}" + (f" {done}/{done + todo}" if plans else "")
 
 
 def write_status(conn):
@@ -985,13 +1039,16 @@ def cmd_task(args):
     elif sub == "show":
         tid = task_number(rest[0])
         t = get_task(conn, tid)
-        print(json.dumps(dict(t), indent=2))
-        print("sessions:")
-        for s in conn.execute("SELECT * FROM sessions WHERE task_id=?", (tid,)):
-            print("  " + json.dumps(dict(s)))
-        print("questions:")
+        print(f"T{t['id']} · {t['ticket'] or 'no-ticket'} · {t['title']}\n"
+              f"status {t['status']} · worktype {t['worktype'] or '-'} · size {t['size'] or '-'} · created {t['created_at']}"
+              f" · updated {t['updated_at']}" + (f"\n{t['description']}" if t["description"] else ""))
+        sessions = conn.execute("SELECT * FROM sessions WHERE task_id=? ORDER BY id", (tid,)).fetchall()
+        live = live_agents() if any(s["status"] in ("running", "waiting_user") for s in sessions) else {}
+        print("sessions:", *[session_line(s, live) + (f" · hat {s['hat']}" if s["hat"] else "")
+                             + (f" · verdict {s['verdict']}" if s["verdict"] else "") for s in sessions] or ["- none"], sep="\n")
+        print("questions (whole text: q show <Q>):")
         for q in conn.execute("SELECT * FROM questions WHERE task_id=?", (tid,)):
-            print(f"  Q{q['id']} [{q['status']}] {q['question']}" + (f"\n     → {q['answer']}" if q["answer"] else ""))
+            print(f"  Q{q['id']} [{q['status']}] {question_line(q)}")
         print("events:")
         for e in conn.execute("SELECT * FROM events WHERE task_id=? ORDER BY id", (tid,)):
             print(f"  {e['ts']} [{e['kind']}] {e['text']}")
@@ -1067,7 +1124,7 @@ def answer_question(conn, q, ans, delivered=False):
 
 def cmd_q(args):
     if not args:
-        die("q add <task-id|-> <question> [session=S] | q answer <qid> <answer> | q list")
+        die("q add <task-id|-> <question> [session=S] | q answer <qid> <answer> | q list | q show <qid>")
     sub, rest = args[0], args[1:]
     conn = db()
     if sub in ("add", "answer"):
@@ -1090,7 +1147,13 @@ def cmd_q(args):
     elif sub == "list":
         for q in conn.execute("SELECT * FROM questions WHERE status='open' ORDER BY id"):
             ids = [f"{p}{q[k]}" for p, k in (("Q", "id"), ("T", "task_id"), ("S", "session_id")) if q[k] is not None]
-            print(f"{' '.join(ids)} {q['asked_at']}: {q['question']}")
+            print(f"{' '.join(ids)} {q['asked_at']}: {question_line(q)}")
+    elif sub == "show":
+        q = question(conn, rest[0] if rest else "")
+        print(f"Q{q['id']} [{q['status']}] T{q['task_id'] or '-'} S{q['session_id'] or '-'} asked {q['asked_at']}:\n{q['question']}")
+        if q["answer"]:
+            print(f"answered {q['answered_at']}:\n{q['answer']}")
+        return
     else:
         die(f"unknown q subcommand {sub}")
     conn.commit()
@@ -2339,8 +2402,22 @@ def record_block(conn, s, block, again=()):
     for k in ("Follow-ups", "Learnings"):
         if f.get(k) and f[k].strip().lower() not in ("none", "-"):
             out.append(f"{k}: {f[k]}")
+    if closes_on_done(conn, tid):
+        conn.execute("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+        log_event(conn, tid, "close", f"closed on S{sid}'s DONE")
+        out.append(f"T{tid} closed: an analyst or review task is done once it reports")
     touch_task(conn, tid)
     return "\n".join(out)
+
+
+def closes_on_done(conn, tid):
+    """Whether a DONE closes the task: an analyst task (every session wore the analyst hat) or a review task, unless
+    a question of the task is open: what the user still owes after a DONE is recorded as one (check-workers skill)."""
+    t = conn.execute("SELECT worktype FROM tasks WHERE id=?", (tid,)).fetchone()
+    hats = {r["hat"] for r in conn.execute("SELECT hat FROM sessions WHERE task_id=?", (tid,))}
+    if conn.execute("SELECT 1 FROM questions WHERE task_id=? AND status='open'", (tid,)).fetchone():
+        return False
+    return t["worktype"] == "review" or hats == {hwlib.ANALYST_HAT}
 
 
 def settle_turn(conn, s, screen, alerts, line, seq):
@@ -2999,13 +3076,14 @@ def cmd_hook(args):
         sys.exit(1)
 
 
-CONTEXT_BUDGET_WORDS = 4000
+CONTEXT_BUDGET_WORDS = 2500
 
 
 def start_reading():
     """What every Herdwright session reads besides the manual: `start` names them (Claude Code), or they are loaded as
-    instructions (OpenCode)."""
-    return [PROFILE_DIR / "profile.md", PROFILE_DIR / "lessons.md", HW_HOME / "playbook.md", HW_HOME / "failure-modes.md"]
+    instructions (OpenCode). playbook.md and failure-modes.md are not among them: the skills of the moments they apply
+    to (new-task, check-workers) have them read."""
+    return [PROFILE_DIR / "profile.md", PROFILE_DIR / "lessons.md"]
 
 
 HOOK_OUTPUT_CAP = 10_000  # characters of one hook's output Claude Code hands the model whole (its hooks reference)
@@ -3050,7 +3128,7 @@ def session_start_hook(data, which):
 
 def context_words():
     """(words per always-loaded file, budget). The budget is `context_budget_words` in the profile's
-    config/settings.json (default 4000); the files are what every Herdwright session reads at start."""
+    config/settings.json (default 2500); the files are what every Herdwright session reads at start."""
     files = {f.name: f for f in [HW_HOME / "AGENTS.md"] + start_reading()}
     budget = read_json(PROFILE_DIR / "config" / "settings.json", {}).get("context_budget_words", CONTEXT_BUDGET_WORDS)
     return {n: len(f.read_text().split()) for n, f in files.items() if f.exists()}, budget
@@ -3095,7 +3173,7 @@ def render_brief(conn, live=None):
     PRs waiting on review, tasks not started."""
     live = live if live is not None else live_agents()
     out = []
-    qs = [f"  Q{q['id']} T{q['task_id']} ({q['asked_at']}): {q['question'].splitlines()[0][:200]}"
+    qs = [f"  Q{q['id']} T{q['task_id']} ({q['asked_at']}): {question_line(q)}"
           for q in conn.execute("SELECT * FROM questions WHERE status='open' ORDER BY id")]
     out += ["Waiting on the user:", *(capped(qs) or ["  nothing"])]
     sess = []
@@ -3130,14 +3208,17 @@ def awaiting_note(plans):
 
 
 def cmd_status(args):
+    """status [--full | --brief]: the digest (render_digest), every detail (--full, as STATUS.md) or only what needs
+    attention (--brief, as `start`). The lock holder rewrites STATUS.md with the detail either way."""
     conn = db()
     if "--brief" in args:
         print("\n".join(render_brief(conn)))
         return
-    text = render_status(conn)
+    full = "--full" in args
+    text = render_status(conn) if full or holds_lock() else None
     if holds_lock():
         STATUS_PATH.write_text(text)
-    print(text)
+    print(text if full else render_digest(conn))
 
 
 def script_findings(label, script, *args, limit=6):
@@ -3612,7 +3693,7 @@ def cmd_help(args):
                                      (`configure --plan-approval on`). repo= when the task has a plan per repository
   task show <T> | task list [--all]
   log <T|-> <text...> [kind=note]
-  q add <T|-> <question...> [session=S] | q answer <Q> <answer...> | q list
+  q add <T|-> <question...> [session=S] | q answer <Q> <answer...> | q list (first lines) | q show <Q> (whole)
   brief <T> repo= base= branch= [hat=analyst] [force]
                                      scaffold the brief from the task, projects.json, repo notes and plan
                                      block; leaves <FILL: …> for the model, which spawn refuses. hat=analyst: the
@@ -3657,9 +3738,11 @@ def cmd_help(args):
                                      run under Monitor, or `watch --once` as a background shell: exits after the first
                                      event(s). --daemon (OpenCode; `start` runs it): long-lived, wakes the coordinator's
                                      session through its server for each event and keeps the receipt
-  doctor [--quiet]                   check the always-loaded context budget (4000 words; context_budget_words in
+  doctor [--quiet]                   check the always-loaded context budget (2500 words; context_budget_words in
                                      config/settings.json); exits 1 when over. The pre-commit hook runs it
-  status [--brief]                   (regenerate + print STATUS.md; --brief: only what needs attention)
+  status [--full | --brief]          one line per open task and the open questions' first lines; --full: every
+                                     session, plan and event (as STATUS.md, which the lock holder regenerates);
+                                     --brief: only what needs attention
   start [--take-over]                (session start: claim the lock, print one bounded digest; under OpenCode only
                                      in a session opened by `coordinator`)
   coordinator                        OpenCode only: open Herdwright's own session with its config, guard plugin and a canary

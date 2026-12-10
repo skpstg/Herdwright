@@ -394,6 +394,152 @@ class HwTests(unittest.TestCase):
         self.assertIn("⚠", self.z.record_block(conn, s, noqa))
         self.assertEqual(conn.execute("SELECT status FROM tasks").fetchone()[0], "active")
 
+    def test_a_build_tasks_done_without_a_pr_keeps_the_task_open(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='active'")
+        s = conn.execute("SELECT * FROM sessions").fetchone()
+        self.z.record_block(conn, s, self.z.parse_block("HW:DONE\nSummary: built\nPR: not raised\nQA: ran it"))
+        self.assertEqual(conn.execute("SELECT status FROM tasks").fetchone()[0], "active")
+
+    def test_status_file_is_written_only_by_the_lock_holder(self):
+        conn = self.session()
+        with patch.object(self.z, "holds_lock", return_value=False), patch.object(self.z, "live_agents", return_value={}):
+            self.z.cmd_status([])
+            self.z.write_status(conn)
+        self.assertFalse(self.z.STATUS_PATH.exists())
+        with patch.object(self.z, "holds_lock", return_value=True), patch.object(self.z, "live_agents", return_value={}):
+            self.z.cmd_status([])
+        self.assertIn("### T1 · no-ticket · QA", self.z.STATUS_PATH.read_text())
+
+    def test_start_digest_shows_only_a_questions_first_line(self):
+        conn = self.session()
+        self.z.add_question(conn, 1, 1, "Approve the PR text?\nTitle: a long title\nBody: many lines")
+        brief = "\n".join(self.z.render_brief(conn, live={}))
+        self.assertIn("Approve the PR text?", brief)
+        self.assertNotIn("Body: many lines", brief)
+
+    def status_output(self, *args):
+        self.output.truncate(0)
+        self.output.seek(0)
+        with patch.object(self.z, "holds_lock", return_value=False), patch.object(self.z, "live_agents", return_value={}):
+            self.z.cmd_status(list(args))
+        return self.output.getvalue()
+
+    def test_status_prints_one_line_per_task_with_a_session_count(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='active'")
+        for _ in range(3):
+            conn.execute("INSERT INTO sessions(task_id,repo,base,branch,worktree,agent,status,created_at,updated_at) "
+                         "VALUES (1,'scratch','main','b','w','old','closed','now','now')")
+        self.z.log_event(conn, 1, "note", "spawned the build\nwith a second line")
+        conn.commit()
+        out = self.status_output()
+        lines = [line for line in out.splitlines() if "T1 " in line]
+        self.assertEqual(len(lines), 1, out)
+        self.assertIn("1 running/3 closed sessions", lines[0])
+        self.assertIn("active", lines[0])
+        self.assertIn("[note] spawned the build", lines[0])
+        self.assertNotIn("with a second line", out)
+        self.assertNotIn("S2", out)
+
+    def test_status_full_prints_the_whole_detail(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='active'")
+        conn.commit()
+        out = self.status_output("--full")
+        self.assertIn("### T1 · no-ticket · QA", out)
+        self.assertIn("- S1 `qa` scratch", out)
+
+    def test_status_shows_only_a_questions_first_line(self):
+        conn = self.session()
+        self.z.add_question(conn, 1, 1, "Approve the PR text?\nTitle: a long title\nBody: many lines")
+        conn.commit()
+        out = self.status_output()
+        self.assertIn("Q1", out)
+        self.assertIn("Approve the PR text?", out)
+        self.assertNotIn("Body: many lines", out)
+
+    def test_q_list_shows_only_first_lines(self):
+        conn = self.session()
+        self.z.add_question(conn, 1, 1, "Approve the PR text?\nBody: many lines")
+        conn.commit()
+        self.output.truncate(0)
+        self.z.cmd_q(["list"])
+        out = self.output.getvalue()
+        self.assertIn("Q1 T1 S1", out)
+        self.assertIn("Approve the PR text?", out)
+        self.assertNotIn("Body: many lines", out)
+
+    def test_q_show_prints_the_whole_question(self):
+        conn = self.session()
+        self.z.add_question(conn, 1, 1, "Approve the PR text?\nBody: many lines")
+        conn.commit()
+        self.output.truncate(0)
+        self.z.cmd_q(["show", "Q1"])
+        self.assertIn("Approve the PR text?\nBody: many lines", self.output.getvalue())
+        self.z.answer_question(conn, self.z.question(conn, "Q1"), "Yes, post it")
+        conn.commit()
+        self.z.cmd_q(["show", "1"])
+        self.assertIn("Yes, post it", self.output.getvalue())
+
+    def test_task_show_prints_no_json(self):
+        conn = self.session()
+        self.z.add_question(conn, 1, 1, "Which greeting?\nsecond line")
+        conn.execute("UPDATE sessions SET hat='qa', verdict='clean'")
+        conn.commit()
+        self.output.truncate(0)
+        self.z.cmd_task(["show", "1"])
+        out = self.output.getvalue()
+        self.assertNotIn('{"', out)
+        self.assertNotIn('"id":', out)
+        self.assertIn("T1", out)
+        self.assertIn("QA", out)
+        self.assertIn("- S1 `qa` scratch", out)
+        self.assertIn(" · hat qa · verdict clean", out)
+        self.assertIn("Q1 [open] Which greeting? …", out)
+        self.assertNotIn("second line", out.split("events:")[0])  # the question's whole text: `q show`
+
+    def done_without_pr(self, conn):
+        s = conn.execute("SELECT * FROM sessions").fetchone()
+        return self.z.record_block(conn, s, self.z.parse_block("HW:DONE\nSummary: reported\nPR: not raised\nQA: n/a"))
+
+    def test_an_analyst_tasks_done_closes_the_task(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='active'")
+        conn.execute("UPDATE sessions SET hat='analyst'")
+        self.done_without_pr(conn)
+        self.assertEqual(conn.execute("SELECT status FROM tasks").fetchone()[0], "done")
+        self.assertEqual(conn.execute("SELECT text FROM events WHERE kind='close'").fetchone()[0], "closed on S1's DONE")
+
+    def test_a_review_tasks_done_closes_the_task(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='active', worktype='review'")
+        conn.execute("UPDATE sessions SET hat='build'")
+        self.done_without_pr(conn)
+        self.assertEqual(conn.execute("SELECT status FROM tasks").fetchone()[0], "done")
+
+    def test_an_analyst_or_review_done_with_an_open_question_keeps_the_task_open(self):
+        conn = self.session()
+        for worktype, hat in ((None, "analyst"), ("review", "build")):
+            with self.subTest(worktype=worktype, hat=hat):
+                conn.execute("DELETE FROM questions")
+                conn.execute("UPDATE tasks SET status='active', worktype=?", (worktype,))
+                conn.execute("UPDATE sessions SET hat=?, status='running'", (hat,))
+                self.z.add_question(conn, 1, None, "Post this review draft?")
+                self.done_without_pr(conn)
+                self.assertNotEqual(conn.execute("SELECT status FROM tasks").fetchone()[0], "done")
+
+    def test_a_closed_analyst_task_is_not_listed_in_progress(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='active'")
+        conn.execute("UPDATE sessions SET hat='analyst'")
+        self.done_without_pr(conn)
+        conn.commit()
+        out = self.status_output()
+        in_progress = out.split("In progress", 1)[1].split("PR open", 1)[0]
+        self.assertNotIn("T1", in_progress)
+        self.assertIn("T1", out.split("Recently finished", 1)[1])
+
     def test_record_block_questions_are_recorded_once(self):
         conn = self.session()
         s = conn.execute("SELECT * FROM sessions").fetchone()
@@ -1015,9 +1161,9 @@ class HwTests(unittest.TestCase):
         (self.z.HW_HOME / "CLAUDE.md").write_text("@AGENTS.md\n")  # the import is not counted twice
         (self.root / "lessons.md").write_text("word " * 30)
         words, budget = self.z.context_words()
-        self.assertEqual((words["AGENTS.md"], words["lessons.md"], budget), (60, 30, 4000))
+        self.assertEqual((words["AGENTS.md"], words["lessons.md"], budget), (60, 30, 2500))
         self.assertNotIn("CLAUDE.md", words)
-        self.assertIn("94 of 4000 words", self.z.context_line())
+        self.assertIn("94 of 2500 words", self.z.context_line())
         (self.root / "config").mkdir(exist_ok=True)
         (self.root / "config" / "settings.json").write_text('{"context_budget_words": 90}')
         self.assertIn("OVER BUDGET", self.z.context_line())

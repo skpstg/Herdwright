@@ -41,8 +41,7 @@ code cannot decide.
 3. **Separate told from inferred.** Mark inferences `(inferred, unconfirmed)`; never brief a worker
    with an inference as if it were a decision.
 4. **Lessons** carry the rule, **Why**, and **How to apply**.
-5. **Mind the context budget.** `AGENTS.md`, `profile.md`, `lessons.md`, `playbook.md` and
-   `failure-modes.md` are read at every session start, so together they have a word budget
+5. **Mind the context budget.** `AGENTS.md`, `profile.md` and `lessons.md` are read at every session start, so together they have a word budget
    (`bin/hw start` shows it; the pre-commit hook fails when it is passed). When a
    lesson would push past it, prune or merge older entries, or move the detail into a skill or a
    `knowledge/` file that is loaded only when needed, leaving a one-line pointer behind.

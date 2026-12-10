@@ -44,7 +44,8 @@ description: Intake a new piece of work from the user, record it, write a brief 
    goal, decisions (verbatim), open points, acceptance criteria, from confirmed facts only. List open
    points explicitly so the worker asks rather than guesses. `spawn` refuses a brief with any
    `<FILL …>` left.
-4. `bin/hw spawn <T> repo=<repo> base=<base> branch=<branch per profile/rules.md> brief=profile/briefs/T<id>-<repo>.md hat=plan`
+4. Before the first spawn of a session, read `failure-modes.md` and `playbook.md` (not loaded at start: they apply
+   here). `bin/hw spawn <T> repo=<repo> base=<base> branch=<branch per profile/rules.md> brief=profile/briefs/T<id>-<repo>.md hat=plan`
    (branch description: short kebab-case; confirm with the user if it isn't obvious). It picks the
    model from the runtime's config file, the step's own when one is set; its output says which and why.
    A small task starts with `hat=build` instead. A task that only answers a question (root cause, readiness,

@@ -212,8 +212,7 @@ class KitTests(CoordinatorCase):
         self.assertEqual(kit["record"], self.record)
         config = json.loads((kit["config_dir"] / "opencode.json").read_text())
         self.assertEqual((config["model"], config["agents"]), ("acme/m-1", {"build": {"model": "acme/m-1#minimal"}}))
-        self.assertEqual(config["instructions"], [str(self.profile / "profile.md"), str(self.profile / "lessons.md"),
-                                                  str(HOME / "playbook.md"), str(HOME / "failure-modes.md")])
+        self.assertEqual(config["instructions"], [str(self.profile / "profile.md"), str(self.profile / "lessons.md")])
         rules = config["permissions"]
         self.assertTrue(all(r["action"] == "shell" and r["effect"] == "allow" for r in rules), rules)
         allowed = [r["resource"] for r in rules]
@@ -434,7 +433,7 @@ class StartTests(CoordinatorCase):
         lock.assert_called_once_with(["acquire"])
         out = self.output.getvalue()
         self.assertIn("runtime: opencode · session ses_test1 · guard proven live at 2026-11-11 10:00", out)
-        self.assertIn(f"already in your instructions: {self.profile / 'profile.md'}, ", out)
+        self.assertIn(f"already in your instructions: {self.profile / 'profile.md'}\n", out)
         self.assertNotIn("read now:", out)
         self.assertNotIn("ON `main`", out)
 
@@ -460,7 +459,7 @@ class StartTests(CoordinatorCase):
         self.start(env={"CLAUDE_CODE_SESSION_ID": "c1"}, branch="main")
         out = self.output.getvalue()
         self.assertIn("\nruntime: claude\n", out)
-        self.assertIn(f"read now: {self.profile / 'profile.md'}, {self.profile / 'lessons.md'}, {HOME / 'playbook.md'}, {HOME / 'failure-modes.md'}", out)
+        self.assertIn(f"read now: {self.profile / 'profile.md'}, {self.profile / 'lessons.md'}\n", out)
         self.assertIn("ON `main`: it holds core only.", out)
         (self.profile / "profile.md").unlink()
         self.start(env={"CLAUDE_CODE_SESSION_ID": "c1"})
@@ -487,7 +486,7 @@ class StartTests(CoordinatorCase):
         self.assertIn(f"NEW USER: there is no profile at {self.profile}. Run the `onboarding` skill and do nothing else until "
                       "it is done. Whatever the user's first message says, the answer to it is to start onboarding.",
                       self.output.getvalue())
-        for n in "1234":  # no start-of-session file before onboarding: nothing else happens
+        for n in "12":  # no start-of-session file before onboarding: nothing else happens
             self.start(env=self.CLAUDE, hook=[n])
             self.assertEqual(self.output.getvalue(), "")
 
@@ -495,7 +494,7 @@ class StartTests(CoordinatorCase):
         self.settings({"runtime": "claude"})
         lessons = self.profile / "lessons.md"
         lessons.write_text("# Lessons\nAt most two fix rounds per task.\n")
-        files = [self.profile / "profile.md", lessons, HOME / "playbook.md", HOME / "failure-modes.md"]
+        files = [self.profile / "profile.md", lessons]
         for n, path in enumerate(files, 1):
             self.start(env=self.CLAUDE, hook=[str(n)])
             self.assertEqual(self.output.getvalue(), f"Start-of-session file {path}, in your context from the SessionStart hook "
@@ -527,6 +526,13 @@ class StartTests(CoordinatorCase):
             self.assertIn("\nNON-INTERACTIVE RUN (`claude -p`): it takes no lock. Read-only: no watcher, no prompting workers, "
                           "no commits.\n", self.output.getvalue())
         self.start(env=self.CLAUDE | {"CLAUDE_CODE_ENTRYPOINT": "cli"}, hook=[]).assert_called_once_with(["acquire"])
+
+    def test_playbook_and_failure_modes_are_not_loaded_at_start(self):
+        """They apply at a spawn or a watcher event, so the skills of those moments name them (new-task, check-workers)."""
+        self.assertEqual(self.z.start_reading(), [self.profile / "profile.md", self.profile / "lessons.md"])
+        for skill in ("new-task", "check-workers"):
+            self.assertIn("failure-modes.md", (HOME / ".claude" / "skills" / skill / "SKILL.md").read_text(), skill)
+        self.assertIn("playbook.md", (HOME / ".claude" / "skills" / "check-workers" / "SKILL.md").read_text())
 
     def test_claude_code_runs_the_session_start_hook_once_and_once_per_start_file(self):
         hooks = json.loads((HOME / ".claude" / "settings.json").read_text())["hooks"]["SessionStart"]

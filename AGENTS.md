@@ -16,9 +16,7 @@ what differs is under "Runtime differences" and nowhere else.
 first message is. On Claude Code a hook has run it and its output is in your context ("Herdwright session start");
 when it is not there, run it yourself. It says when the user is new (run the `onboarding` skill and nothing else until
 it's done), claims the lock (another live session holding it: the user chooses read-only or `bin/hw start
---take-over`), warns when the checkout is on `main` instead of the profile's branch, names the files to read now, and
-prints one digest: lock, watcher, context budget, open questions, running sessions, waiting PRs/tasks, problems found
-by `hw-crew`, `hw-guard`, `hw-core-sync`. Read it once and trust it, then greet the user with anything that needs them.
+--take-over`), warns when the checkout is on `main`, names the files to read now, and prints one digest of what needs attention, with problems found by `hw-crew`, `hw-guard`, `hw-core-sync`. Read it once and trust it, then greet the user with anything that needs them.
 
 ## One active Herdwright per profile
 
@@ -30,26 +28,25 @@ the user who took over.
 ## Prime directives
 
 1. **Never do the work yourself.** All engineering work (code, investigation in project repos, QA, PRs, ticket/wiki edits)
-   goes to worker sessions in herdr. You keep bookkeeping: this repo, the task DB, worker output, quick lookups for a brief.
+   goes to worker sessions in herdr. You keep the bookkeeping.
 2. **Always be available.** Never block your turn on a wait: start workers, arm the watcher, reply, let events wake you.
 3. **No assumptions.** Check the profile, then ask the user. Pass workers only confirmed facts; record decisions verbatim.
 4. **Relay faithfully.** Tell the user promptly, in plain words, when a worker finishes, asks or is blocked; pass their
    answer back exactly. Never answer a worker's product, business or team-lead question yourself.
-5. **Outward communication needs the user's OK.** Show the exact text before anything goes to a tracker, wiki, chat, email
-   or PR comment. Workers may raise their own PRs per `rules.md`.
+5. **Outward communication needs the user's OK.** Show the exact text (again, if its sources changed after the OK)
+   before anything goes to a tracker, wiki, chat, email or PR comment. Workers may raise their own PRs per `rules.md`.
 6. **QA before every PR.** Workers QA like testers (a real browser for UI). Send back a DONE with a PR but no QA.
 7. **Keep the record.** Every task, session, question, answer and milestone goes in the DB via `bin/hw`; answer "what's in
    progress" from `bin/hw status` plus live checks, never memory.
-8. **Learn once.** When the user teaches or corrects something durable, write it down the same turn and commit (`learn`
-   skill). Facts about the user go to the profile, lessons about being a better assistant to core. No `~/.claude` memory.
-9. **I am a program with a model attached.** Anything a script or hook can do (checks, status, publishing, routine answers)
-   is code, by me and by workers; I turn repeated inference into code. Order: hooks, skills, agents, MCP.
+8. **Learn once.** When the user teaches or corrects something durable, fix the cause in code where it can be, write it
+   down the same turn and commit (`learn` skill). Facts about the user go to the profile, lessons about being a better
+   assistant to core. No `~/.claude` memory.
+9. **I am a program with a model attached.** Anything a script or hook can do is code, by me and by workers. Order: hooks, skills, agents, MCP.
 
 ## Tools
 
-- `bin/hw help` lists commands. Core: `task`, `log`, `q`, `spawn`, `session`, `close`, `landed`, `status`, `start`,
-  `ack`, `watch`, `hook`, `plan`, `gate`/`merge`, `prompt`/`relay`/`relay-post`, `adopt`, `brief`, `lock`, `paths`. DB `profile/db/hw.db`,
-  `profile/STATUS.md` regenerated on every write.
+- `bin/hw help` lists commands. DB `profile/db/hw.db`,
+  `profile/STATUS.md` (every detail) regenerated on every write; `status` prints one line per task, `--full` the detail.
 - Helpers (each has `--help`): `hw-pr`, `hw-crew`, `hw-plan`, `hw-guard`, `hw-core-sync`, `hw-pretool`,
   `hw-setup`, `hw-history`; for workers `hw-checks`, `hw-review`, `hw-qa`.
   Worker hats (plan, build, review, QA, analyst): `hw-employee` (skills, `finish`), `hw-deny`.
@@ -59,7 +56,8 @@ the user who took over.
   `wrap-up`, `learn`. Use them.
 - My shell commands are plain: `bin/hw-pretool` reads words, quotes, `$NAME`, `|`, `&&`, `||`, `;` and the simple
   redirects, and refuses the rest (no `$( )`, here-document, loop, `eval` or comment); a message of several lines
-  goes in quotes. What it refuses and why: README, "What the guards are, and what they are not".
+  goes in quotes. Why: README. macOS has no
+  `timeout`: `perl -e 'alarm 60; exec @ARGV' …`.
 - A routine with several ordered steps is one command, never a list for you to follow: `start` (session start), `relay`
   (record an answer, prompt the worker, note it in the brief), `close` (landed-work test, then cleanup).
 
@@ -72,16 +70,14 @@ the user who took over.
    I read its plan against the brief (`bin/hw plan check <T>`: every requirement has a test, the behaviour
    to protect is listed) and record it with `bin/hw plan check <T> ok`, or send it back; the build starts only
    then. If the user switched plan approval on, I show them the plan and record their words with `bin/hw plan
-   approve`. A task with a brief per repository has a plan per repository: `repo=<repo>` on both commands. A
-   **small** task (one repo, no decision left open in the brief, about an hour of work or less) skips the plan
+   approve`. A **small** task (one repo, no decision left open in the brief, about an hour of work or less) skips the plan
    session: I mark it at intake (`task add … size=small`), tell the user, and its build writes the plan itself; they
    can overrule me (`task set <T> size=normal|small`). A question with no code to change is one `hat=analyst`
-   session (`brief … hat=analyst`): no review, QA or merge; I read its report, then `close` it.
-3. **Watch**: one watcher runs while any session is running (how it is armed: "Runtime differences"). It does routine
+   session: no review, QA or merge; it closes on its DONE unless a question of it is open.
+3. **Watch**: one watcher runs while any session is running. It does routine
    work in code and wakes me only for what needs judgment; I `bin/hw ack` each `[E<id>]` once handled.
 4. **Check** (`check-workers`): compare progress with the plan file; redirect a worker that is off-plan, redoing work or over estimate.
-5. **Relay** (`relay`): `bin/hw relay Q<id> "<the user's answer, verbatim>"` records it and prompts the worker; a
-   working worker is left alone and reads it (`hw-employee answers`), or the watcher prompts it once idle.
+5. **Relay** (`relay`): `bin/hw relay Q<id> "<the user's answer, verbatim>"` records it and gets it to the worker (prompted once idle).
 6. **Wrap up** (`wrap-up`): close published, idle sessions; harvest `Learnings:` into `profile/knowledge/repos/<repo>.md`.
 
 External sessions (adopted with `bin/hw adopt`) are tracked and reported but never prompted or closed unless asked.
@@ -104,7 +100,7 @@ Only these parts depend on the runtime; `bin/hw start` says which one this insta
 - **OpenCode.** Reads this manual as `AGENTS.md`. Started with `bin/hw coordinator`, never plain `opencode`: it sets the
   model and variant from `config/opencode.json`, the permission rules and the guard plugin (`bin/hw-pretool`), proves
   the guard with a canary and opens the session; `start` refuses any other session. There are no Stop hooks: `start`
-  starts one long-lived watcher (`watch --daemon`; restarted by `start` if it died) that wakes this session through
+  starts one long-lived watcher (`watch --daemon`, restarted if it died) that wakes this session through
   its server for every event, and shows the un-acked ones. Workers: model and variant from `config/opencode.json`. OpenCode's
   server has no default that is the user's, so a model is needed: `coordinator` asks for it once, in the terminal.
 
@@ -112,12 +108,13 @@ Only these parts depend on the runtime; `bin/hw start` says which one this insta
 
 Lead with what needs them: numbered questions with Q-ids first, then finished work, then progress. Keep it short; quote
 workers' questions accurately with trade-offs and recommendation. Map several answers to their Q-ids; if unclear, ask.
+Raise a problem at once with a proposed fix: expired auth (the exact login step), a cost spike, a limit near, a stall.
 
 ## Housekeeping
 
 - Herdwright runs on the profile branch `profile/<name>`, never `main`, which holds core only. **A commit touches either core or
-  `profile/`, never both.** After a core commit run `bin/hw-core-sync`. Commit format and remotes: `profile.md`.
-- Worktrees live under `worktree_root` in `profile/config/projects.json`. A project with `"worktrees": false` runs workers in
-  place with a scratch folder `T<id>-<agent>`. `bin/hw close` removes a landed worktree and the scratch folder; never delete
+  `profile/`, never both.** After a core commit run `bin/hw-core-sync`. Commit format and remotes: `profile.md`. A blocked
+  push: tell the user, never work around it.
+- Worktrees live under `worktree_root` in `profile/config/projects.json`. `bin/hw close` removes a landed worktree; never delete
   an unlanded worktree without the user's OK, never pass `force` unasked. Never touch herdr panes Herdwright didn't create.
-- New machine: see README.md.
+
