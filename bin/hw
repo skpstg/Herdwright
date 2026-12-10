@@ -964,6 +964,7 @@ def task_line(conn, t, open_questions):
     else its PR, else Herdwright."""
     sessions = conn.execute("SELECT * FROM sessions WHERE task_id=? ORDER BY id", (t["id"],)).fetchall()
     running = [s for s in sessions if s["status"] in ("running", "waiting_user")]
+    finished = [s for s in sessions if s["status"] == "finished"]  # DONE reported, wrap-up has not closed it yet
     asked = [f"Q{q['id']}" for q in open_questions if q["task_id"] == t["id"]]
     if asked:
         waits = "you (" + ", ".join(asked) + ")"
@@ -972,7 +973,7 @@ def task_line(conn, t, open_questions):
     else:
         waits = "its PR" if t["status"] == "pr_open" else "Herdwright"
     out = (f"T{t['id']} {t['status']} {t['ticket'] or '-'} {t['title']} · waits on {waits} · "
-           f"{len(running)} running/{len(sessions) - len(running)} closed sessions")
+           f"{len(running)} running/{len(finished)} finished/{len(sessions) - len(running) - len(finished)} closed sessions")
     if e := conn.execute("SELECT * FROM events WHERE task_id=? ORDER BY id DESC LIMIT 1", (t["id"],)).fetchone():
         out += f" · last {e['ts']} [{e['kind']}] {(e['text'].splitlines() or [''])[0][:120]}"
     return out

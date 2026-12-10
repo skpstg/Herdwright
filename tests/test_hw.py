@@ -436,11 +436,20 @@ class HwTests(unittest.TestCase):
         out = self.status_output()
         lines = [line for line in out.splitlines() if "T1 " in line]
         self.assertEqual(len(lines), 1, out)
-        self.assertIn("1 running/3 closed sessions", lines[0])
+        self.assertIn("1 running/0 finished/3 closed sessions", lines[0])
         self.assertIn("active", lines[0])
         self.assertIn("[note] spawned the build", lines[0])
         self.assertNotIn("with a second line", out)
         self.assertNotIn("S2", out)
+
+    def test_status_counts_finished_sessions_apart_from_closed_ones(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='active'")
+        for status in ("finished", "closed"):
+            conn.execute("INSERT INTO sessions(task_id,repo,base,branch,worktree,agent,status,created_at,updated_at) "
+                         "VALUES (1,'scratch','main','b','w','old',?,'now','now')", (status,))
+        conn.commit()
+        self.assertIn("1 running/1 finished/1 closed sessions", self.status_output())
 
     def test_status_full_prints_the_whole_detail(self):
         conn = self.session()
