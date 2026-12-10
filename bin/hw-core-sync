@@ -77,11 +77,19 @@ def sync_base(branch):
     return ref if have_ref else git("merge-base", CORE_BRANCH, "HEAD").stdout.strip()
 
 
+def patch_ids(*revs):
+    """[(patch id, commit)] for the non-merge commits in `revs`."""
+    log = git("log", "-p", "--no-merges", *revs).stdout
+    ids = subprocess.run(["git", "patch-id", "--stable"], cwd=HW_HOME, input=log, capture_output=True, text=True).stdout
+    return [tuple(line.split()) for line in ids.splitlines()]
+
+
 def plan(branch, skips):
     base = sync_base(branch)
-    # `git cherry` marks commits whose patch is already on main with "-".
-    on_main = {line[2:] for line in git("cherry", CORE_BRANCH, "HEAD", base).stdout.splitlines()
-               if line.startswith("- ")}
+    # Commits whose patch main already holds. Not `git cherry`: it ignores main's commits this branch holds (main is
+    # merged back after a sync), so a copy picked by an earlier sync would not count.
+    mains = {pid for pid, _ in patch_ids(CORE_BRANCH, f"^{base}")}
+    on_main = {sha for pid, sha in patch_ids("HEAD", f"^{base}", f"^{CORE_BRANCH}") if pid in mains}
     # Commits made on this branch since the sync point; anything already in main's history
     # (e.g. merged in from main) is excluded.
     shas = git("rev-list", "--reverse", "--no-merges", "HEAD", f"^{base}", f"^{CORE_BRANCH}").stdout.split()
@@ -209,6 +217,16 @@ def unsynced(branch):
             for sha, kind, subject, _ in plan(branch, []) if kind == "core"]
 
 
+def pin_hooks():
+    """A relative core.hooksPath is read in the worktree a hook runs in: in the temporary worktree of main that is the
+    hook a pick changes, conflict markers and all. Run this checkout's hooks everywhere instead."""
+    hooks = git("config", "core.hooksPath", check=False).stdout.strip()
+    if hooks and not os.path.isabs(os.path.expanduser(hooks)):
+        n = int(os.environ.get("GIT_CONFIG_COUNT", "0"))
+        os.environ.update({"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": "core.hooksPath",
+                           f"GIT_CONFIG_VALUE_{n}": str(HW_HOME / hooks)})
+
+
 def main():
     ap = argparse.ArgumentParser(prog="hw-core-sync", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -226,6 +244,8 @@ def main():
         die(f"run this on a profile branch ({PROFILE_PREFIX}<name>), not '{branch or 'detached HEAD'}'", 2 if a.check else 1)
     if git("rev-parse", "--verify", "--quiet", CORE_BRANCH, check=False).returncode != 0:
         die(f"no local '{CORE_BRANCH}' branch", 2 if a.check else 1)
+
+    pin_hooks()
 
     if a.mark:
         sha = git("rev-parse", a.mark).stdout.strip()
@@ -264,9 +284,13 @@ def main():
         print(f"\n{len(picks)} commit(s) would be cherry-picked onto {CORE_BRANCH}. Rerun with --apply.")
         return
 
-    # The new sync point: the last commit before the first mixed one, or the last commit.
+    # The new sync point: the last commit before the first mixed one, or the branch's tip, which also holds the
+    # commits merged in from other branches (the last commit listed need not).
     handled = steps[:[s[0] for s in steps].index(stop_at)] if stop_at else steps
-    upto = handled[-1][0] if handled else None
+    if stop_at:
+        upto = handled[-1][0] if handled else None
+    else:
+        upto = git("rev-parse", "HEAD").stdout.strip()
     if picks:
         tmp = Path(tempfile.mkdtemp(prefix="hw-core-sync-")) / "main"
         r = git("worktree", "add", str(tmp), CORE_BRANCH, check=False)

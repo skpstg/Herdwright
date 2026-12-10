@@ -704,12 +704,14 @@ class CoreSyncMergeResolutionTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, f"git {' '.join(args)}\n{r.stdout}{r.stderr}")
         return r
 
-    def commit(self, message, files):
+    def commit(self, message, files, date=None):
         for path, text in files.items():
             (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / path).write_text(text)
         self.git("add", "-A")
-        self.git("commit", "-qm", message)
+        dated = {"GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date} if date else {}
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", message], check=True, capture_output=True,
+                       env={**os.environ, **dated})
         return self.git("rev-parse", "HEAD").stdout.strip()
 
     def sync(self):
@@ -840,6 +842,56 @@ class CoreSyncMergeResolutionTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn(f"a is also changed by {skipped[:9]}, skipped with --skip: taking the branch's version would "
                       "bring it along", r.stderr)
+
+    def test_commits_merged_in_from_a_task_branch_are_synced_once(self):
+        """The task's commit is older than the profile commit made after it, so the last commit listed is the profile
+        one, which does not hold the task's commit: the sync point must be the branch's tip."""
+        self.git("checkout", "-q", "task/t")
+        self.commit("Core B", {"b.txt": "b\n"}, date="2001-01-01T00:00:00")
+        self.git("checkout", "-q", "profile/me")
+        self.commit("profile after", {"profile/q.md": "q\n"}, date="2002-01-01T00:00:00")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge task/t", "task/t")
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("cherry-picked 1 commit(s) onto main", r.stdout)
+        again = subprocess.run(["python3", str(self.script)], capture_output=True, text=True, cwd=self.repo)
+        self.assertEqual(again.stdout.strip(), "nothing new since the last sync")
+
+    def test_a_commit_main_holds_after_main_was_merged_back_is_not_picked_again(self):
+        """main is merged into the branch, so `git cherry` cannot see main's copy: a stale sync point lists the
+        original again, and picking it again would conflict."""
+        stale = self.git("rev-parse", "HEAD").stdout.strip()
+        b = self.commit("Core B", {"a": "B\n2\n3\n"})
+        self.assertEqual(self.sync().returncode, 0)
+        self.git("update-ref", "refs/hw/core-sync/profile/me", stale)
+        main_before = self.git("rev-parse", "main").stdout.strip()
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, rf"on-main +{b[:9]} Core B")
+        self.assertEqual(self.git("rev-parse", "main").stdout.strip(), main_before)
+
+    def test_a_pick_that_conflicts_in_a_hook_does_not_run_the_conflicted_hook(self):
+        """core.hooksPath=hooks is relative: in the temporary worktree of main, git would run the hook the pick just
+        left with conflict markers. The checkout's own hooks run instead."""
+        hook = "#!/bin/sh\nexit 0\n"
+        self.git("checkout", "-q", "main")
+        self.commit("hook", {"hooks/reference-transaction": hook})
+        (self.repo / "hooks" / "reference-transaction").chmod(0o755)
+        self.git("commit", "-qam", "hook executable")
+        self.git("checkout", "-q", "profile/me")
+        self.git("merge", "-q", "main")
+        self.git("config", "core.hooksPath", "hooks")
+        self.git("checkout", "-q", "main")
+        self.commit("main's hook", {"hooks/reference-transaction": "#!/bin/sh\n# main\nexit 0\n"})
+        self.git("checkout", "-q", "profile/me")
+        self.commit("branch's hook", {"hooks/reference-transaction": "#!/bin/sh\n# branch\nexit 0\n"})
+        main_before = self.git("rev-parse", "main").stdout.strip()
+        r = self.sync()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("cherry-pick onto main failed and was aborted; main is unchanged", r.stderr)
+        self.assertNotIn("reference-transaction", r.stderr.replace("hooks/reference-transaction\n", ""))
+        self.assertEqual(self.git("rev-parse", "main").stdout.strip(), main_before)
+        self.assertEqual(self.git("worktree", "list", "--porcelain").stdout.count("worktree "), 1)
 
     def test_a_result_that_would_carry_the_profile_is_refused(self):
         sync = _load.load("hw-core-sync")
