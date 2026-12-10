@@ -645,14 +645,17 @@ def branch_start(repo_path, base, start=None):
     return base
 
 
-def require_capacity(conn, tid, runtime):
+def require_capacity(conn, tid, runtime, hat):
     """At most max_running sessions (the runtime's config file), counting Herdwright's own (see running_count). Beyond
-    it the task stays queued (exit 75). Not set: no limit."""
+    it the task stays queued (exit 75), recorded as a `queued` event so the watcher says when a slot frees
+    (hwconductor.waiting_for_slot). Not set: no limit."""
     cap = runtime_config(runtime).get("max_running")
     n = running_count(conn, runtime)
     if cap is not None and n >= cap:
         print(f"hw: queued: {n} of Herdwright's {RUNTIME_NAMES[runtime]} sessions are open (the coordinator and its workers; your own are not counted; max_running {cap} in "
               f"{MODEL_CONFIG[runtime][0].name}). T{tid} stays queued; spawn it again when one finishes (`bin/hw session list`).", file=sys.stderr)
+        log_event(conn, tid, "queued", f"{hat} waits for a slot")
+        conn.commit()
         sys.exit(75)
 
 
@@ -1490,7 +1493,7 @@ def cmd_spawn(args):
     kind = kv.get("kind") or t["worktype"]
     if hat_kind in (runtime_config("claude").get("effort_by_kind") or {}) and "kind" not in kv:
         kind = hat_kind  # the hat's own kind, when claude.json has an effort for it
-    require_capacity(conn, tid, runtime)
+    require_capacity(conn, tid, runtime, hat)
     if runtime == "claude":
         model, effort = pick_model(kind, hat)
     else:  # claude.json names Claude models and efforts: an OpenCode worker's model and variant are in opencode.json

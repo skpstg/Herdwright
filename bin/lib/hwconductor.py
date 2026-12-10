@@ -33,21 +33,37 @@ def finished_sessions(conn):
     return done, waiting
 
 
+def waiting_for_slot(conn):
+    """Spawns refused for lack of a slot (`queued` events) that no later spawn of their task has followed, on open tasks.
+    shortcut: any spawn of the task ends all its waits (a spawn event names no hat); a retry refused again records it anew."""
+    return [r[0] for r in conn.execute(
+        "SELECT DISTINCT 'T' || q.task_id || ' ' || q.text FROM events q JOIN tasks t ON t.id = q.task_id "
+        "WHERE q.kind = 'queued' AND t.status NOT IN ('done', 'cancelled') "
+        "AND q.id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = q.task_id AND kind = 'spawn'), 0) "
+        "ORDER BY q.task_id, q.id")]
+
+
 def tick(conn, alerts, cli, clock=time.time):
     """One conductor pass for the watcher. Closes finished sessions that ran `finish` (keeping their worktree: review and
-    QA read it) and flags one that has not after FINISH_WAIT. Returns the lines that need Herdwright."""
+    QA read it) and flags one that has not after FINISH_WAIT. A close that frees a slot while a spawn waits for one wakes
+    Herdwright once per tick; the spawn is not started here. Returns the lines that need Herdwright."""
     mine = alerts.setdefault("conductor", {})
     waiting_since = mine.setdefault("finishing", {})
-    wakes = []
+    wakes, closed = [], []
     done, waiting = finished_sessions(conn)
     for s in done:
         waiting_since.pop(str(s["id"]), None)
         rc, out = _run(conn, cli, ["close", f"S{s['id']}", "keep-worktree"])
         if rc == 0:
             _event(conn, s["task_id"], f"S{s['id']} {s['hat']} finished: closed")
+            closed.append(f"S{s['id']}")
         elif mine.setdefault("close_failed", {}).get(str(s["id"])) != out:
             mine["close_failed"][str(s["id"])] = out
             wakes.append(f"S{s['id']} T{s['task_id']} finished but close failed: {out.strip().splitlines()[-1] if out.strip() else rc}")
+    queued = waiting_for_slot(conn) if closed else []
+    if queued:
+        wakes.append(f"{', '.join(closed)} closed: a slot is free; waiting for one: {'; '.join(queued)} "
+                     "(spawn again; nothing is started on its own)")
     live = {str(s["id"]) for s in waiting}
     for sid in [k for k in waiting_since if k not in live]:
         del waiting_since[sid]

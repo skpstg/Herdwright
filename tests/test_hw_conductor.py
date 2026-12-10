@@ -110,5 +110,39 @@ class FinishedSessionTests(ConductorCase):
         self.assertEqual(cli.calls, [])
 
 
+
+class FreedSlotTests(ConductorCase):
+    def waits(self, tid, hat):
+        """What `require_capacity` records when it refuses a spawn for lack of a slot."""
+        self.conn.execute("INSERT INTO events(task_id, ts, kind, text) VALUES (?,'x','queued',?)", (tid, f"{hat} waits for a slot"))
+        self.conn.commit()
+
+    def closable(self):
+        sid = self.spawn("build")
+        self.finish(sid)
+        self.ran_finish(sid)
+        return sid
+
+    def test_a_close_while_a_spawn_waits_for_a_slot_wakes_once_naming_what_waits(self):
+        self.conn.execute("INSERT INTO tasks(id,title,worktype,status,created_at,updated_at) VALUES (21,'Other','story','active','x','x')")
+        self.waits(20, "qa")
+        self.waits(20, "review")
+        self.waits(21, "qa")
+        self.waits(21, "qa")  # refused twice: named once
+        sid = self.closable()  # a spawn of T20 after its first waits: those end
+        self.waits(20, "qa")
+        wake = self.tick(self.cli())
+        self.assertEqual(wake, [f"S{sid} closed: a slot is free; waiting for one: T20 qa waits for a slot; "
+                                "T21 qa waits for a slot (spawn again; nothing is started on its own)"])
+        self.assertEqual(self.tick(self.cli()), [])  # nothing closed this time: no new wake
+
+    def test_a_close_with_nothing_waiting_wakes_nobody(self):
+        self.waits(20, "qa")  # spawned since (the session below): no longer waiting
+        self.conn.execute("INSERT INTO tasks(id,title,worktype,status,created_at,updated_at) VALUES (22,'Gone','story','done','x','x')")
+        self.waits(22, "qa")  # its task is done: not waiting
+        self.closable()
+        self.assertEqual(self.tick(self.cli()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

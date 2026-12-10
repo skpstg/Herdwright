@@ -1220,12 +1220,15 @@ class HwTests(unittest.TestCase):
         with patch.object(self.z, "live_agents", return_value=users | {"qa:p1": {"agent": "claude"}}):
             self.assertEqual(self.z.running_count(conn, "claude"), 2)  # the coordinator and its worker
             with self.assertRaises(SystemExit) as e:
-                self.z.require_capacity(conn, 7, "claude")
+                self.z.require_capacity(conn, 7, "claude", "qa")
             self.assertEqual(e.exception.code, 75)
+            # recorded, so the watcher can say a slot is free when a session closes (hwconductor.waiting_for_slot)
+            self.assertEqual([tuple(r) for r in conn.execute("SELECT task_id, kind, text FROM events WHERE kind='queued'")],
+                             [(7, "queued", "qa waits for a slot")])
             self.assertIn("hw: queued: 2 of Herdwright's Claude Code sessions are open (the coordinator and its workers; "
                           "your own are not counted", self.output.getvalue())
             self.config({"max_running": 3})
-            self.z.require_capacity(conn, 7, "claude")  # five sessions of the user's own do not hold the task back
+            self.z.require_capacity(conn, 7, "claude", "qa")  # five sessions of the user's own do not hold the task back
         with patch.object(self.z, "live_agents", return_value=users):  # the worker's agent has gone: it holds no place
             self.assertEqual(self.z.running_count(conn, "claude"), 1)
         with patch.object(self.z, "live_agents", return_value={}):  # herdr can't be listed: the DB's word
@@ -1236,7 +1239,7 @@ class HwTests(unittest.TestCase):
             self.assertEqual(self.z.running_count(conn, "claude"), 1)
             self.assertEqual(self.z.running_count(conn, "opencode"), 0)  # not the install's runtime: no coordinator on it
         self.config({})  # no limit set: nothing is queued
-        self.z.require_capacity(conn, 7, "claude")
+        self.z.require_capacity(conn, 7, "claude", "qa")
 
     def test_context_budget_check(self):
         self.z.HW_HOME = self.root / "home"
