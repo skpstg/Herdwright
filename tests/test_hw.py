@@ -1178,20 +1178,44 @@ class HwTests(unittest.TestCase):
         self.z.STATUS_DIR.mkdir(parents=True)
         (self.z.STATUS_DIR / "S1.log").write_text("needs-decision: Which greeting?\n")
         agent = {"agent_status": "working", "state_change_seq": 3}
-        record, failed = self.z.record_block, []
+        record, failed, sleeps = self.z.record_block, [], []
 
         def flaky(*a, **k):  # the first try to store it fails, as a locked database would
             if not failed:
                 failed.append(1)
                 raise RuntimeError("database is locked")
             return record(*a, **k)
+
+        def sleep(_):  # a look that never reads the lines again would loop forever: fail instead
+            sleeps.append(1)
+            if len(sleeps) > 5:
+                raise AssertionError("the question was never stored in 5 more looks")
         with patch.object(self.z, "require_lock"), patch.object(self.z, "holds_lock", return_value=True), \
                 patch.object(self.z, "claim_watcher", return_value=True), \
                 patch.object(self.z, "live_agents", return_value={"qa:p1": agent}), \
                 patch.object(self.z, "read_screen", return_value="busy"), \
-                patch.object(self.z, "record_block", side_effect=flaky):
+                patch.object(self.z, "record_block", side_effect=flaky), patch.object(self.z.time, "sleep", side_effect=sleep):
             self.z.cmd_watch(["--once", "0.01"])
         self.assertEqual([r[0] for r in self.z.db().execute("SELECT question FROM questions")], ["Which greeting?"])
+        self.assertEqual(self.output.getvalue().count("Q1: Which greeting?"), 1)
+
+    def test_a_screen_question_survives_a_later_failure_in_the_same_look(self):
+        self.session()
+        agent = {"agent_status": "idle", "state_change_seq": 3}
+        looks = iter([RuntimeError("late failure")])
+
+        def tick(*_):  # the first look fails after it has read the screen; later ones pass
+            if e := next(looks, None):
+                raise e
+            return []
+        with patch.object(self.z, "require_lock"), patch.object(self.z, "holds_lock", return_value=True), \
+                patch.object(self.z, "claim_watcher", return_value=True), \
+                patch.object(self.z, "live_agents", return_value={"qa:p1": agent}), \
+                patch.object(self.z, "read_screen", return_value="HW:QUESTION\n1. Which greeting?"), \
+                patch.object(self.z.hwconductor, "tick", side_effect=tick):
+            self.z.cmd_watch(["--once", "0.01"])
+        stored = [r[0] for r in self.z.db().execute("SELECT question FROM questions")]
+        self.assertEqual(stored, ["Which greeting?"], "announced, then rolled back")
         self.assertEqual(self.output.getvalue().count("Q1: Which greeting?"), 1)
 
     def test_a_broken_link_does_not_stop_the_stall_check(self):

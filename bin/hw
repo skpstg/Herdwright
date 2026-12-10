@@ -2867,6 +2867,7 @@ def cmd_watch(args):
                                 line += f" · prompt: {prompt}" if prompt else ""
                         elif state in ("idle", "done"):
                             line = settle_turn(conn, s, screen, alerts, line, snapshot["sequence"])
+                            conn.commit()  # a block it recorded is stored with its announcement, like the status file's
                         hit = line and state not in ("idle", "done") and limit_line(screen)
                         if hit:
                             line += f" · possible usage limit: {hit}"
