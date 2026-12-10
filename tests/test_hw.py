@@ -451,6 +451,25 @@ class HwTests(unittest.TestCase):
         conn.commit()
         self.assertIn("1 running/1 finished/1 closed sessions", self.status_output())
 
+    def test_status_counts_failed_sessions_apart_from_closed_ones(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='active'")
+        for status in ("failed", "closed"):
+            conn.execute("INSERT INTO sessions(task_id,repo,base,branch,worktree,agent,status,created_at,updated_at) "
+                         "VALUES (1,'scratch','main','b','w','old',?,'now','now')", (status,))
+        conn.commit()
+        self.assertIn("1 running/0 finished/1 failed/1 closed sessions", self.status_output())
+
+    def test_a_task_waiting_on_the_user_without_a_question_is_listed_as_waiting_on_you(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='waiting_user'")
+        conn.commit()
+        out = self.status_output()
+        waiting = out.split("Waiting on you:", 1)[1].split("In progress:", 1)[0]
+        self.assertIn("T1 waiting_user", waiting)
+        self.assertIn("waits on you", waiting)
+        self.assertNotIn("T1", out.split("In progress:", 1)[1].split("PR open:", 1)[0])
+
     def test_status_full_prints_the_whole_detail(self):
         conn = self.session()
         conn.execute("UPDATE tasks SET status='active'")
@@ -1103,6 +1122,35 @@ class HwTests(unittest.TestCase):
             self.z.cmd_watch(["--once", "0.01"])
         self.assertIn("status file: HW:QUESTION", self.output.getvalue())
         self.assertIn("Q1: Which greeting?", self.output.getvalue())
+
+    def test_a_failed_watch_look_reads_its_status_lines_again(self):
+        conn = self.session()
+        conn.execute("UPDATE sessions SET created_at=?", (self.z.now(),))
+        conn.commit()
+        self.z.STATUS_DIR.mkdir(parents=True)
+        (self.z.STATUS_DIR / "S1.log").write_text("needs-decision: Which greeting?\n")
+        agent = {"agent_status": "working", "state_change_seq": 3}
+        looks = iter([RuntimeError("late failure")])
+
+        def tick(*_):  # the first look fails after it has read the status file; later ones pass
+            if e := next(looks, None):
+                raise e
+            return []
+        with patch.object(self.z, "require_lock"), patch.object(self.z, "holds_lock", return_value=True), \
+                patch.object(self.z, "claim_watcher", return_value=True), \
+                patch.object(self.z, "live_agents", return_value={"qa:p1": agent}), \
+                patch.object(self.z, "read_screen", return_value="busy"), \
+                patch.object(self.z.hwconductor, "tick", side_effect=tick):
+            self.z.cmd_watch(["--once", "0.01"])
+        stored = [r[0] for r in self.z.db().execute("SELECT question FROM questions")]
+        self.assertEqual(stored, ["Which greeting?"])
+        self.assertEqual(self.output.getvalue().count("Q1: Which greeting?"), 1)
+
+    def test_a_broken_link_does_not_stop_the_stall_check(self):
+        with tempfile.TemporaryDirectory() as wt:
+            (Path(wt) / "out.txt").write_text("x")
+            os.symlink(Path(wt) / "deleted", Path(wt) / "dist")
+            self.assertEqual(self.z.output_files_since(wt, 0), 2)
 
     def test_wake_queue_keeps_events_until_acked_and_never_loops_forever(self):
         self.assertEqual(self.z.queue_add(["S1 finished", "S2 asks"]), ["[E1] S1 finished", "[E2] S2 asks"])

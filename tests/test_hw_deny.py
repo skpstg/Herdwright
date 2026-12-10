@@ -132,6 +132,12 @@ class DecideTests(unittest.TestCase):
                 self.assertIn("denied", self.call("analyst", "Write", file_path=str(refused)), refused)
                 self.assertIn("denied", self.bash("analyst", f"echo x > {refused}"), refused)
 
+    def test_an_analyst_may_create_its_own_evidence_folder(self):
+        evidence = self.profile / ".cache" / "evidence"
+        with mock.patch.dict(os.environ, self.ANALYST_ENV):
+            self.assertIsNone(self.bash("analyst", f"mkdir -p {evidence / 'T20'}"))
+            self.assertIn("denied", self.bash("analyst", f"mkdir -p {evidence / 'T21'}"))
+
     def test_an_analyst_without_report_or_evidence_variables_writes_neither(self):
         briefs, cache = self.profile / "briefs", self.profile / ".cache"
         with mock.patch.dict(os.environ, {"HW_SESSION": "S5"}):

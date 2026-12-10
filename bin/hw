@@ -947,10 +947,14 @@ def render_digest(conn):
     questions by their first line and the last few finished tasks. Every detail is in `status --full` and STATUS.md."""
     lines = [f"Herdwright status {now()} (one line per task; every session, plan and event: `status --full` or STATUS.md)"]
     qs = conn.execute("SELECT * FROM questions WHERE status='open' ORDER BY id").fetchall()
+    asked = {q["task_id"] for q in qs}
+    unasked = [t for t in conn.execute("SELECT * FROM tasks WHERE status='waiting_user' ORDER BY id") if t["id"] not in asked]
+    shown = {t["id"] for t in unasked}
     lines += ["Waiting on you:", *([f"  Q{q['id']} T{q['task_id'] or '-'} ({q['asked_at']}): {question_line(q)}" for q in qs]
-                                   or ["  nothing"])]
+                                   + [f"  {task_line(conn, t, qs)}" for t in unasked] or ["  nothing"])]
     for header, states in TASK_GROUPS:
-        rows = conn.execute(f"SELECT * FROM tasks WHERE status IN ({','.join('?' * len(states))}) ORDER BY id", states)
+        rows = [t for t in conn.execute(f"SELECT * FROM tasks WHERE status IN ({','.join('?' * len(states))}) ORDER BY id", states)
+                if t["id"] not in shown]
         lines.append(f"{header}:")
         lines += [f"  {task_line(conn, t, qs)}" for t in rows] or ["  none"]
     done = conn.execute("SELECT * FROM tasks WHERE status IN ('done','cancelled') ORDER BY updated_at DESC LIMIT 5")
@@ -968,12 +972,16 @@ def task_line(conn, t, open_questions):
     asked = [f"Q{q['id']}" for q in open_questions if q["task_id"] == t["id"]]
     if asked:
         waits = "you (" + ", ".join(asked) + ")"
+    elif t["status"] == "waiting_user":
+        waits = "you"
     elif running:
         waits = ", ".join(running_session_word(s) for s in running)
     else:
         waits = "its PR" if t["status"] == "pr_open" else "Herdwright"
+    failed = [s for s in sessions if s["status"] == "failed"]  # never briefed: not work that ended
     out = (f"T{t['id']} {t['status']} {t['ticket'] or '-'} {t['title']} · waits on {waits} · "
-           f"{len(running)} running/{len(finished)} finished/{len(sessions) - len(running) - len(finished)} closed sessions")
+           f"{len(running)} running/{len(finished)} finished/" + (f"{len(failed)} failed/" if failed else "")
+           + f"{len(sessions) - len(running) - len(finished) - len(failed)} closed sessions")
     if e := conn.execute("SELECT * FROM events WHERE task_id=? ORDER BY id DESC LIMIT 1", (t["id"],)).fetchone():
         out += f" · last {e['ts']} [{e['kind']}] {(e['text'].splitlines() or [''])[0][:120]}"
     return out
@@ -1965,17 +1973,18 @@ def cmd_merge(args):
         die(f"refused: merging {args[0]} into {run(['git', '-C', repo_dir, 'branch', '--show-current']).stdout.strip() or 'HEAD'} would conflict"
             + (f" in {', '.join(files)}" if files else f": {trial.stderr.strip()}")
             + f". Nothing was touched. Merge it into the branch first, resolve there, then merge again")
-    row = conn.execute("SELECT task_id FROM sessions WHERE branch=? ORDER BY id DESC", (args[0],)).fetchone()
-    log_event(conn, row["task_id"] if row else None, "merge",
-              f"{args[0]} {sha[:10]} into {run(['git', '-C', repo_dir, 'branch', '--show-current']).stdout.strip()}"
-              + (f"; gate overridden: {override}" if problems else "; gate passed"))
-    conn.commit()
+    into = run(['git', '-C', repo_dir, 'branch', '--show-current']).stdout.strip()
     os.environ["HW_MERGE_GATE_DONE"] = sha  # the git hook (hooks/reference-transaction) skips only this vetted head
     try:
-        r = run(["git", "-C", repo_dir, "merge", "--no-ff", args[0]], check=False)
+        r = run(["git", "-C", repo_dir, "merge", "--no-ff", "-m", f"Merge branch '{args[0]}' into {into or 'HEAD'}", sha], check=False)
     finally:
         del os.environ["HW_MERGE_GATE_DONE"]
     print((r.stdout + r.stderr).strip())
+    if r.returncode == 0:
+        row = conn.execute("SELECT task_id FROM sessions WHERE branch=? ORDER BY id DESC", (args[0],)).fetchone()
+        log_event(conn, row["task_id"] if row else None, "merge",
+                  f"{args[0]} {sha[:10]} into {into}" + (f"; gate overridden: {override}" if problems else "; gate passed"))
+        conn.commit()
     sys.exit(r.returncode)
 
 
@@ -2796,11 +2805,14 @@ def cmd_watch(args):
         print(line, flush=True)
     if once and again:
         return True
-    saved = read_json(WATCH_STATE_PATH, None)
-    prev = {int(k): v for k, v in saved.items()} if saved is not None else {}
-    first = saved is None
     alerts_path = WATCH_STATE_PATH.with_name("watch-alerts.json")
-    alerts = {int(k) if k.isdigit() else k: v for k, v in read_json(alerts_path, {}).items()}  # health alerts already reported, kept across runs
+
+    def load_seen():
+        """What earlier looks saw (agent states) and reported (health alerts, status lines read), kept across runs."""
+        saved = read_json(WATCH_STATE_PATH, None)
+        return ({int(k): v for k, v in saved.items()} if saved is not None else {}, saved is None,
+                {int(k) if k.isdigit() else k: v for k, v in read_json(alerts_path, {}).items()})
+    prev, first, alerts = load_seen()
     while True:
         if not holds_lock():
             h = read_lock()
@@ -2813,7 +2825,7 @@ def cmd_watch(args):
         if daemon and not server_alive(record):
             print("COORDINATOR GONE: its OpenCode server has stopped, so there is no session to wake. The watcher ends.", flush=True)
             return False
-        events = []
+        events, conn = [], None
         try:
             conn = db()
             sessions = conn.execute("SELECT * FROM sessions WHERE status IN ('running','waiting_user')").fetchall()
@@ -2874,6 +2886,11 @@ def cmd_watch(args):
             conn.close()
         except Exception as e:  # keep the watch alive through transient failures
             print(f"watch error: {e}", file=sys.stderr, flush=True)
+            if conn:
+                conn.close()  # rolls its work back now: a traceback can keep it alive, and with it the write lock
+            # forget what it read and reported too, so the next look reads it again
+            events = []
+            prev, _, alerts = load_seen()
         shown = queue_add(events) + (queue_represent(due_by_reply(record)) if daemon else [])
         # What this look has seen is saved as soon as its events are queued, before the wake (a call that can take
         # long): a watcher stopped in between would have its successor read the same reports and raise them again.
@@ -2915,7 +2932,11 @@ def output_files_since(worktree, since):
     n = 0
     for root, dirs, files in os.walk(worktree):
         dirs[:] = [d for d in dirs if d not in TOOLING_DIRS]
-        n += sum(1 for f in files if "BRIEF" not in f and os.path.getmtime(os.path.join(root, f)) > since)
+        for f in files:
+            try:
+                n += "BRIEF" not in f and os.lstat(os.path.join(root, f)).st_mtime > since  # lstat: a broken link has a time too
+            except OSError:  # deleted while we walked
+                pass
     return n
 
 

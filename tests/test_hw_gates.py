@@ -160,6 +160,15 @@ class MergeGateTests(GateCase):
         self.assertFalse((self.repo / ".git" / "MERGE_HEAD").exists())
         self.assertIsNone(self.conn.execute("SELECT 1 FROM events WHERE kind='merge'").fetchone())
 
+    def test_a_merge_git_refuses_is_not_logged(self):
+        self.row("review", "clean", self.tree)
+        self.row("qa", "clean", self.tree)
+        (self.repo / "x.txt").write_text("untracked, in the way\n")  # merge-tree cannot see it; git merge refuses
+        with self.assertRaises(SystemExit) as e:
+            self.z.cmd_merge([self.branch, str(self.repo)])
+        self.assertNotEqual(e.exception.code, 0)
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM events WHERE kind='merge'").fetchone())
+
     def test_merge_override_is_logged_with_its_reason(self):
         self.row("build")
         with self.assertRaises(SystemExit) as e:
