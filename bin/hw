@@ -2402,8 +2402,8 @@ def record_block(conn, s, block, again=()):
     for k in ("Follow-ups", "Learnings"):
         if f.get(k) and f[k].strip().lower() not in ("none", "-"):
             out.append(f"{k}: {f[k]}")
-    if closes_on_done(conn, tid):
-        conn.execute("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+    if not problem and closes_on_done(conn, tid) and conn.execute(
+            "UPDATE tasks SET status='done' WHERE id=? AND status!='cancelled'", (tid,)).rowcount:
         log_event(conn, tid, "close", f"closed on S{sid}'s DONE")
         out.append(f"T{tid} closed: an analyst or review task is done once it reports")
     touch_task(conn, tid)
@@ -2412,11 +2412,14 @@ def record_block(conn, s, block, again=()):
 
 def closes_on_done(conn, tid):
     """Whether a DONE closes the task: an analyst task (every session wore the analyst hat) or a review task, unless
-    a question of the task is open: what the user still owes after a DONE is recorded as one (check-workers skill)."""
+    a question of the task is open (what the user still owes after a DONE is recorded as one: check-workers skill) or
+    another session of the task is still at work."""
     t = conn.execute("SELECT worktype FROM tasks WHERE id=?", (tid,)).fetchone()
     hats = {r["hat"] for r in conn.execute("SELECT hat FROM sessions WHERE task_id=?", (tid,))}
     if conn.execute("SELECT 1 FROM questions WHERE task_id=? AND status='open'", (tid,)).fetchone():
         return False
+    if conn.execute("SELECT 1 FROM sessions WHERE task_id=? AND status IN ('running','waiting_user')", (tid,)).fetchone():
+        return False  # another session of the task is still at work (the reporting one is already finished)
     return t["worktype"] == "review" or hats == {hwlib.ANALYST_HAT}
 
 

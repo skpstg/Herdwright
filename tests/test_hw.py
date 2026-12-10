@@ -529,6 +529,33 @@ class HwTests(unittest.TestCase):
                 self.done_without_pr(conn)
                 self.assertNotEqual(conn.execute("SELECT status FROM tasks").fetchone()[0], "done")
 
+    def test_an_analyst_done_with_an_unticked_plan_step_keeps_the_task_open(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='active'")
+        conn.execute("UPDATE sessions SET hat='analyst'")
+        (self.root / "briefs").mkdir(exist_ok=True)
+        (self.root / "briefs" / "T1-scratch-plan.md").write_text("## Steps\n- [x] 1. Read — done when read. ~5m\n"
+                                                                 "- [ ] 2. Report — done when reported. ~5m\n")
+        self.assertIn("incomplete plan", self.done_without_pr(conn))
+        self.assertEqual(conn.execute("SELECT status FROM tasks").fetchone()[0], "active")
+
+    def test_an_analyst_task_with_another_session_at_work_stays_open(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='active'")
+        conn.execute("UPDATE sessions SET hat='analyst'")
+        conn.execute("INSERT INTO sessions(task_id,repo,base,branch,worktree,agent,hat,status,created_at,updated_at) "
+                     "VALUES (1,'other','main','b','/x','qa2','analyst','running','now','now')")
+        self.done_without_pr(conn)
+        self.assertEqual(conn.execute("SELECT status FROM tasks").fetchone()[0], "active")
+
+    def test_a_cancelled_analyst_task_stays_cancelled_after_a_late_done(self):
+        conn = self.session()
+        conn.execute("UPDATE tasks SET status='cancelled'")
+        conn.execute("UPDATE sessions SET hat='analyst'")
+        self.assertNotIn("closed", self.done_without_pr(conn))
+        self.assertEqual(conn.execute("SELECT status FROM tasks").fetchone()[0], "cancelled")
+        self.assertIsNone(conn.execute("SELECT 1 FROM events WHERE kind='close'").fetchone())
+
     def test_a_closed_analyst_task_is_not_listed_in_progress(self):
         conn = self.session()
         conn.execute("UPDATE tasks SET status='active'")
