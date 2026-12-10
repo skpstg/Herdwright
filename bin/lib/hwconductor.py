@@ -34,12 +34,13 @@ def finished_sessions(conn):
 
 
 def waiting_for_slot(conn):
-    """Spawns refused for lack of a slot (`queued` events) that no later spawn of their task has followed, on open tasks.
-    shortcut: any spawn of the task ends all its waits (a spawn event names no hat); a retry refused again records it anew."""
+    """Spawns refused for lack of a slot (`queued` events, `<hat> waits for a slot`) that no later spawn of the same task
+    and hat has followed (its spawn event says `; wearing <hat>`), on open tasks. A retry refused again records it anew."""
     return [r[0] for r in conn.execute(
         "SELECT DISTINCT 'T' || q.task_id || ' ' || q.text FROM events q JOIN tasks t ON t.id = q.task_id "
         "WHERE q.kind = 'queued' AND t.status NOT IN ('done', 'cancelled') "
-        "AND q.id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = q.task_id AND kind = 'spawn'), 0) "
+        "AND q.id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = q.task_id AND kind = 'spawn' "
+        "AND text || ';' LIKE '%; wearing ' || substr(q.text, 1, instr(q.text, ' ') - 1) || ';%'), 0) "
         "ORDER BY q.task_id, q.id")]
 
 
