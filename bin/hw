@@ -967,7 +967,7 @@ def render_digest(conn):
 
 
 def task_line(conn, t, open_questions):
-    """One open task for the digest: what it waits on is the user (an open question), else its running sessions,
+    """One open task for the digest: what it waits on is the user (an open question, or a task in waiting_user), else its running sessions,
     else its PR, else Herdwright."""
     sessions = conn.execute("SELECT * FROM sessions WHERE task_id=? ORDER BY id", (t["id"],)).fetchall()
     running = [s for s in sessions if s["status"] in ("running", "waiting_user")]
@@ -1976,10 +1976,10 @@ def cmd_merge(args):
         die(f"refused: merging {args[0]} into {run(['git', '-C', repo_dir, 'branch', '--show-current']).stdout.strip() or 'HEAD'} would conflict"
             + (f" in {', '.join(files)}" if files else f": {trial.stderr.strip()}")
             + f". Nothing was touched. Merge it into the branch first, resolve there, then merge again")
-    into = run(['git', '-C', repo_dir, 'branch', '--show-current']).stdout.strip()
+    into = run(['git', '-C', repo_dir, 'branch', '--show-current']).stdout.strip() or "HEAD"
     os.environ["HW_MERGE_GATE_DONE"] = sha  # the git hook (hooks/reference-transaction) skips only this vetted head
     try:
-        r = run(["git", "-C", repo_dir, "merge", "--no-ff", "-m", f"Merge branch '{args[0]}' into {into or 'HEAD'}", sha], check=False)
+        r = run(["git", "-C", repo_dir, "merge", "--no-ff", "-m", f"Merge branch '{args[0]}' into {into}", sha], check=False)
     finally:
         del os.environ["HW_MERGE_GATE_DONE"]
     print((r.stdout + r.stderr).strip())
@@ -2808,14 +2808,11 @@ def cmd_watch(args):
         print(line, flush=True)
     if once and again:
         return True
+    saved = read_json(WATCH_STATE_PATH, None)
+    prev = {int(k): v for k, v in saved.items()} if saved is not None else {}
+    first = saved is None
     alerts_path = WATCH_STATE_PATH.with_name("watch-alerts.json")
-
-    def load_seen():
-        """What earlier looks saw (agent states) and reported (health alerts, status lines read), kept across runs."""
-        saved = read_json(WATCH_STATE_PATH, None)
-        return ({int(k): v for k, v in saved.items()} if saved is not None else {}, saved is None,
-                {int(k) if k.isdigit() else k: v for k, v in read_json(alerts_path, {}).items()})
-    prev, first, alerts = load_seen()
+    alerts = {int(k) if k.isdigit() else k: v for k, v in read_json(alerts_path, {}).items()}  # health alerts already reported, kept across runs
     while True:
         if not holds_lock():
             h = read_lock()
@@ -2841,12 +2838,18 @@ def cmd_watch(args):
                 key = s["id"]
                 for line in health_events(conn, s, a, state, alerts):
                     events.append(line)
-                for block in status_blocks(new_status_lines(s, alerts)):
-                    alerts[s["id"]]["nudges"] = 0
-                    alerts[s["id"]].pop("lapse", None)
-                    report = record_block(conn, s, block, asked_again(conn, s, block, alerts[s["id"]], from_status=True))
-                    if report:
-                        events.append(f"S{s['id']} T{s['task_id']} {s['agent']} · status file: HW:{block['kind']}\n{report}")
+                mark = alerts.setdefault(s["id"], {}).get("status_lines", 0)
+                try:
+                    for block in status_blocks(new_status_lines(s, alerts)):
+                        alerts[s["id"]]["nudges"] = 0
+                        alerts[s["id"]].pop("lapse", None)
+                        report = record_block(conn, s, block, asked_again(conn, s, block, alerts[s["id"]], from_status=True))
+                        conn.commit()  # stored and announced together: a later failure of this look keeps both
+                        if report:
+                            events.append(f"S{s['id']} T{s['task_id']} {s['agent']} · status file: HW:{block['kind']}\n{report}")
+                except Exception:
+                    alerts[s["id"]]["status_lines"] = mark  # not stored: the next look reads these lines again
+                    raise
                 snapshot = {"state": state, "sequence": a.get("state_change_seq") if a else None}
                 if prev.get(key) != snapshot:
                     line = None
@@ -2891,9 +2894,6 @@ def cmd_watch(args):
             print(f"watch error: {e}", file=sys.stderr, flush=True)
             if conn:
                 conn.close()  # rolls its work back now: a traceback can keep it alive, and with it the write lock
-            # forget what it read and reported too, so the next look reads it again
-            events = []
-            prev, _, alerts = load_seen()
         shown = queue_add(events) + (queue_represent(due_by_reply(record)) if daemon else [])
         # What this look has seen is saved as soon as its events are queued, before the wake (a call that can take
         # long): a watcher stopped in between would have its successor read the same reports and raise them again.

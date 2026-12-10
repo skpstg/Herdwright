@@ -1146,6 +1146,54 @@ class HwTests(unittest.TestCase):
         self.assertEqual(stored, ["Which greeting?"])
         self.assertEqual(self.output.getvalue().count("Q1: Which greeting?"), 1)
 
+    def test_a_look_that_fails_after_a_commit_still_announces_the_question(self):
+        conn = self.session()
+        conn.execute("UPDATE sessions SET created_at=?", (self.z.now(),))
+        conn.commit()
+        self.z.STATUS_DIR.mkdir(parents=True)
+        (self.z.STATUS_DIR / "S1.log").write_text("needs-decision: Which greeting?\n")
+        agent = {"agent_status": "working", "state_change_seq": 3}
+        looks = []
+
+        def tick(c, *_):  # like the conductor's child runs: the first look commits, then fails
+            looks.append(1)
+            if len(looks) == 1:
+                c.commit()
+                raise RuntimeError("child run failed")
+            return ["a later look"] if len(looks) >= 3 else []
+        with patch.object(self.z, "require_lock"), patch.object(self.z, "holds_lock", return_value=True), \
+                patch.object(self.z, "claim_watcher", return_value=True), \
+                patch.object(self.z, "live_agents", return_value={"qa:p1": agent}), \
+                patch.object(self.z, "read_screen", return_value="busy"), \
+                patch.object(self.z.hwconductor, "tick", side_effect=tick):
+            self.z.cmd_watch(["--once", "0.01"])
+        stored = [r[0] for r in self.z.db().execute("SELECT question FROM questions")]
+        self.assertEqual(stored, ["Which greeting?"])
+        self.assertEqual(self.output.getvalue().count("Q1: Which greeting?"), 1, "stored but never announced")
+
+    def test_a_status_question_that_fails_to_be_stored_is_read_again(self):
+        conn = self.session()
+        conn.execute("UPDATE sessions SET created_at=?", (self.z.now(),))
+        conn.commit()
+        self.z.STATUS_DIR.mkdir(parents=True)
+        (self.z.STATUS_DIR / "S1.log").write_text("needs-decision: Which greeting?\n")
+        agent = {"agent_status": "working", "state_change_seq": 3}
+        record, failed = self.z.record_block, []
+
+        def flaky(*a, **k):  # the first try to store it fails, as a locked database would
+            if not failed:
+                failed.append(1)
+                raise RuntimeError("database is locked")
+            return record(*a, **k)
+        with patch.object(self.z, "require_lock"), patch.object(self.z, "holds_lock", return_value=True), \
+                patch.object(self.z, "claim_watcher", return_value=True), \
+                patch.object(self.z, "live_agents", return_value={"qa:p1": agent}), \
+                patch.object(self.z, "read_screen", return_value="busy"), \
+                patch.object(self.z, "record_block", side_effect=flaky):
+            self.z.cmd_watch(["--once", "0.01"])
+        self.assertEqual([r[0] for r in self.z.db().execute("SELECT question FROM questions")], ["Which greeting?"])
+        self.assertEqual(self.output.getvalue().count("Q1: Which greeting?"), 1)
+
     def test_a_broken_link_does_not_stop_the_stall_check(self):
         with tempfile.TemporaryDirectory() as wt:
             (Path(wt) / "out.txt").write_text("x")
