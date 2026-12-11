@@ -31,10 +31,11 @@ Rule: the coordinator, and no worker, gets `manual.md`, `profile.md` and `lesson
 they have a word budget. `AGENTS.md` is not among them: it is the repo file, under maintain-context's own budget.
 Lives in: `bin/hw: manual_file, manual_parts, start_reading, session_start_hook` — Claude Code, one hook per manual
 part and per start file; `.claude/settings.json` SessionStart — those hooks, one entry each; `bin/hw: coordinator_kit`
-— OpenCode's `instructions`; `bin/hw: context_words` — the budget; `hooks/pre-commit` — the files whose commit runs it.
+— OpenCode's `instructions`; `bin/hw: context_words` — the budget; `hooks/pre-commit` — the files whose commit runs it; `bin/hw: cmd_tidy` and
+`bin/lib/hwtidy.py` — what could be pruned, suggested by `context_line` from 90% of the budget.
 Find all: `grep -rln 'manual_file\|manual_parts\|start_reading\|context_words\|session-start\|manual\\\.md' bin .claude/settings.json hooks`
 Checked by: `tests/test_hw_coordinator.py: StartTests, KitTests`, `tests/test_hw.py: test_context_budget_check`,
-`tests/test_hooks.py: test_the_always_loaded_files_have_a_word_budget`
+`tests/test_hooks.py: test_the_always_loaded_files_have_a_word_budget`, `tests/test_hw_tidy.py`
 
 ## Worker rules kit
 Rule: a worker loads core rules, the profile sections for its hat and its charter before its brief; the rest is in
