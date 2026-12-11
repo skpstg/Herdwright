@@ -24,8 +24,8 @@ CHANGE_PLAN = "ai-workspace/changes/abc-20-guard/plan.md"
 AIDLC_SKILLS = {
     "plan": ["plan-change", "maintain-context", "finish"],
     "build": ["implement-change", "maintain-context", "raise-pr", "finish"],
-    "review": ["review-change", "finish"],
-    "qa": ["verify-change", "bug-report", "completion-evidence", "finish"],
+    "review": ["review-change", "helpers", "finish"],
+    "qa": ["verify-change", "bug-report", "completion-evidence", "helpers", "finish"],
 }
 OVERLAPPING = ("implement", "address-findings", "review-maintainability", "code-rules", "qa-web")
 AIDLC_PLAN = """# Guard refuses guests

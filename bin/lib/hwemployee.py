@@ -80,8 +80,8 @@ def load_manifest(hat):
 AIDLC_HAT_SKILLS = {
     "plan": ["plan-change", "maintain-context", "finish"],
     "build": ["implement-change", "maintain-context", "raise-pr", "finish"],
-    "review": ["review-change", "finish"],
-    "qa": ["verify-change", "bug-report", "completion-evidence", "finish"],
+    "review": ["review-change", "helpers", "finish"],
+    "qa": ["verify-change", "bug-report", "completion-evidence", "helpers", "finish"],
 }
 
 

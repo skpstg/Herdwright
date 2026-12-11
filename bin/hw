@@ -1355,11 +1355,11 @@ def slugify(s, n=40):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:n].strip("-")
 
 
-def worker_rules_text():
-    """Core worker rules + the profile's rules.md, with {{HW_HOME}} / {{PROFILE}} filled in."""
+def worker_rules_text(hat):
+    """Core worker rules + the profile's rules.md sections for `hat`, with {{HW_HOME}} / {{PROFILE}} filled in."""
     text = CORE_WORKER_RULES.read_text()
     if PROFILE_RULES.exists():
-        text += "\n\n" + PROFILE_RULES.read_text()
+        text += "\n\n" + hwlib.profile_rules_for(hat, PROFILE_RULES.read_text())
     return text.replace("{{HW_HOME}}", str(HW_HOME)).replace("{{PROFILE}}", str(PROFILE_DIR))
 
 
@@ -1381,7 +1381,7 @@ def hat_kit(hat, sid, agent, worktree, runtime="claude", scratch=None, analyst_p
     out = PROFILE_DIR / ".cache" / "hats"
     out.mkdir(parents=True, exist_ok=True)
     kit = {"rules": out / f"{agent}-rules.md"}
-    rules = worker_rules_text() + "\n\n" + emp.hat_charter(hat)
+    rules = worker_rules_text(hat) + "\n\n" + emp.hat_charter(hat)
     if hat in emp.AIDLC_HAT_SKILLS and hwlib.aidlc_skills(worktree):  # the lifecycle skills, held to Herdwright's contract
         rules += "\n" + (HW_HOME / "templates" / "aidlc-layer.md").read_text()
     kit["rules"].write_text(rules)

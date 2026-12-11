@@ -22,8 +22,8 @@ qa = _load.load("hw-qa")
 SKILLS = {
     "plan": ["plan-change", "completion-evidence", "finish"],
     "build": ["implement", "plan-change", "code-rules", "completion-evidence", "raise-pr", "address-findings", "finish"],
-    "review": ["review-maintainability", "code-rules", "completion-evidence", "finish"],
-    "qa": ["qa-web", "bug-report", "completion-evidence", "finish"],
+    "review": ["review-maintainability", "code-rules", "completion-evidence", "helpers", "finish"],
+    "qa": ["qa-web", "bug-report", "completion-evidence", "helpers", "finish"],
     "analyst": ["analysis", "completion-evidence", "finish"],
 }
 RULE_COUNT = 21
