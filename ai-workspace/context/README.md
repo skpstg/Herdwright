@@ -1,0 +1,37 @@
+# Herdwright
+
+A personal assistant for one engineering lead: a coordinator session (the manual is `AGENTS.md`) tracks tasks in a
+SQLite DB and runs the work through worker sessions in herdr, each wearing one hat (plan, build, review, qa, analyst).
+Everything the coordinator does by rule is a script in `bin/`; the model is used only for judgment.
+
+## External systems
+- herdr (terminal workspaces and agent panes): `bin/hw` (`herdr_json`, `run`).
+- Claude Code or OpenCode, the runtime of the coordinator and its workers (`runtime` in the profile's `config/settings.json`): `bin/hw` (`claude_launch`, `start_opencode`).
+- GitHub through `gh`: `bin/lib/hwpr.py`, `bin/hw-pr`. git: `bin/lib/hwlib.py` (`git`), `bin/hw-guard`.
+- The profile (`profile/`, or `HW_PROFILE_DIR`): the user's data, DB `db/hw.db`, briefs and config. Not core: it is
+  never committed to `main`.
+
+## Codemap
+| Module | Path | Purpose | Depends on | Entry point |
+|---|---|---|---|---|
+| hw | `bin/hw` | task DB, spawn, watch, relay, close, plan check | hwconductor, hwdeny, hwemployee, hwgates, hwlib, hwpr | `bin/hw help` |
+| hw-employee | `bin/hw-employee`, `bin/lib/hwemployee.py` | a hat session's skills and `finish` | hwlib | `hw-employee --help` |
+| hw-deny | `bin/hw-deny`, `bin/lib/hwdeny.py` | a hat's deny policy as a PreToolUse hook or OpenCode plugin | hwgates, hwlib, hwshell | hook |
+| hw-pretool | `bin/hw-pretool` | keeps the coordinator from doing the work itself | hwdeny, hwlib, hwshell | hook |
+| hw-plan | `bin/hw-plan` | plan check, tick and progress | hwlib | `hw-plan --help` |
+| gates | `bin/lib/hwgates.py` | written rules turned into refusals (assignment, merge gate) | hwemployee, hwlib | library |
+| conductor | `bin/lib/hwconductor.py` | moves a task from plan to build to review/QA | hwlib | library |
+| shared | `bin/lib/hwlib.py` | paths, git, plans, answers, AI-DLC detection | none | library |
+| shell grammar | `bin/lib/hwshell.py` | reads a command line for the guards | none | library |
+| hats | `templates/hats/<hat>/` | charter `hat.md`, `capabilities.json` (skills, deny, subagents), skills | | |
+| worker texts | `templates/` | worker rules, brief templates, shared skills, `aidlc-layer.md` | | |
+| git hooks | `hooks/` | commit format, budget and public-push checks | `bin/hw-guard` | git |
+
+## Run and test
+`cd tests && python3 -B -m unittest discover -v` (README "Tests"). Unit tests load scripts with `tests/_load.py`, which
+also points `hwlib.USER_SKILLS` at a folder that does not exist, so installed skills never make a test repo AI-DLC.
+
+## Docs index
+- `README.md` (repo root): what Herdwright does; every statement names the test behind it.
+- `glossary.md`: the terms of this repo.
+- `change-maps.md`: rules that live in more than one place.
