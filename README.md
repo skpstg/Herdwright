@@ -255,10 +255,15 @@ Herdwright ships no model, no effort and no variant, and never picks one for you
 - **Sessions at once.** The limit counts Herdwright's own sessions of your runtime: the coordinator and the workers it
   started that are still running. Your own sessions in herdr are not counted. A worker beyond the limit is not
   started and its task stays queued, with the spawn's arguments. When the watcher closes a finished session, it starts
-  the queued spawns itself, oldest first, as many as there are free slots, each exactly as it was asked for and through
+  the queued spawns itself, as many as there are free slots: those of tasks with a ticket first, then the rest, oldest
+  first within each, each exactly as it was asked for and through
   every check a spawn passes. One whose brief or branch changed since, or that a check now refuses, is not started: the
   coordinator is told why, once. The template sets 3 for Claude Code. Not set: no limit.
-  <!-- test: test_hw.py::HwTests.test_max_running_counts_only_herdwrights_own_sessions_and_queues_the_rest; test_hw_configure.py::TemplateTests.test_the_template_ships_no_model_effort_or_variant; test_hw_conductor.py::FreedSlotTests.test_waiting_spawns_start_oldest_first_until_no_slot_is_left; test_hw_conductor.py::FreedSlotTests.test_a_changed_brief_or_branch_is_not_started; test_hw_conductor.py::FreedSlotTests.test_a_refused_spawn_is_reported_once_and_the_next_one_is_tried -->
+  <!-- test: test_hw.py::HwTests.test_max_running_counts_only_herdwrights_own_sessions_and_queues_the_rest; test_hw_conductor.py::FreedSlotTests.test_a_ticketed_wait_starts_before_an_unticketed_one_queued_earlier; test_hw_conductor.py::FreedSlotTests.test_queue_order_holds_within_ticketed_and_unticketed_work; test_hw_configure.py::TemplateTests.test_the_template_ships_no_model_effort_or_variant; test_hw_conductor.py::FreedSlotTests.test_waiting_spawns_start_in_start_order_until_no_slot_is_left; test_hw_conductor.py::FreedSlotTests.test_a_changed_brief_or_branch_is_not_started; test_hw_conductor.py::FreedSlotTests.test_a_refused_spawn_is_reported_once_and_the_next_one_is_tried -->
+- **The queue.** `bin/hw queue list` shows the queued spawns in the order they will start. When you ask for something
+  to go first, `bin/hw queue first <T>` puts that task's queued spawns at the head, ahead of ticketed work, until they
+  start; the latest one moved starts first. `bin/hw queue drop <T> [hat=]` drops one so it never starts.
+  <!-- test: test_hw.py::QueueCommandTests.test_list_shows_waits_in_start_order; test_hw_conductor.py::FreedSlotTests.test_a_wait_moved_to_the_head_starts_first; test_hw_conductor.py::FreedSlotTests.test_the_latest_move_is_at_the_head; test_hw_conductor.py::FreedSlotTests.test_a_move_holds_until_the_spawn_starts; test_hw_conductor.py::FreedSlotTests.test_a_dropped_wait_never_starts -->
 - `bin/hw start` shows what workers run on at the start of every session, each step's own choice included, and
   whether plan approval is on.
   <!-- test: test_hw_configure.py::StartSaysWhatWorkersRunOn.test_start_names_the_choices_and_a_new_limit_shows_on_the_next_start; test_hw_configure.py::StartSaysWhatWorkersRunOn.test_start_names_each_steps_own_choice_and_plan_approval_when_it_is_on -->

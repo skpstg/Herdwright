@@ -2260,6 +2260,38 @@ def cmd_session(args):
     write_status(conn)
 
 
+def cmd_queue(args):
+    """queue list | queue first <T> [hat=] | queue drop <T> [hat=] — the spawns waiting for a slot, in the order they will
+    start (hwconductor.waiting_for_slot); `first` moves a task's waits to the head (all its hats unless hat= names one),
+    `drop` ends one so it never starts (hat= is needed when the task has several, as a drop cannot be undone)."""
+    usage = "queue list | queue first <T> [hat=] | queue drop <T> [hat=]"
+    if not args or args[0] not in ("list", "first", "drop") or (args[0] != "list" and len(args) < 2):
+        die(usage)
+    conn = db()
+    waits = hwconductor.waiting_for_slot(conn)
+    if args[0] == "list":
+        for tid, hat, _ in waits:
+            t = conn.execute("SELECT ticket, title FROM tasks WHERE id=?", (tid,)).fetchone()
+            print(f"T{tid:<4} {(t['ticket'] or '').strip() or '-':<12} {hat:<8} {t['title']}")
+        if not waits:
+            print("nothing queued")
+        return
+    require_lock()
+    tid, only = task_number(args[1]), parse_kv(args[2:]).get("hat")
+    hats = [h for t, h, _ in waits if t == tid and only in (None, h)]
+    if not hats:
+        die(f"T{tid} has no queued spawn" + (f" wearing {only}" if only else ""))
+    if args[0] == "first":
+        hwconductor.move_to_head(conn, tid, hats)
+    elif len(hats) > 1:
+        die(f"T{tid} has several queued spawns ({', '.join(hats)}): name one with hat=")
+    else:
+        hwconductor.drop_wait(conn, tid, hats[0])
+    touch_task(conn, tid)
+    conn.commit()
+    print(f"T{tid} {', '.join(hats)} " + ("moved to the head of the queue" if args[0] == "first" else "dropped from the queue"))
+
+
 def close_workspace(ws_id):
     """Close a herdr workspace; one that is already gone counts as closed. Anything else fails loudly."""
     r = run(["herdr", "workspace", "close", ws_id], check=False)
@@ -4042,13 +4074,18 @@ def cmd_help(args):
   spawn <T> repo= base= branch= brief=<file> [name=<agent>] [from=<start-ref, default origin/<base>, or <base> without an origin>]
         [model=] [effort=] [kind=]   model/effort come from the runtime's config file (`configure`), else
                                      Claude Code's own default applies; kind (default: the task's worktype) picks the
-                                     effort by claude.json effort_by_kind; beyond max_running the task is queued (exit 75)
+                                     effort by claude.json effort_by_kind; beyond max_running the task is queued (exit 75):
+                                     it starts by itself when a slot frees (see `queue`)
         [hat=plan|build|review|qa|analyst]  the hat the session wears (default build); refused for a second writer
                                      on a worktree, a build of a normal task before its plan is written and checked, a
                                      review/qa before the build's plan is done, or an analyst whose brief has no report
                                      and evidence folder inside the profile
         [runtime=claude|opencode]    the install's runtime by default (`runtime`); opencode takes model and variant
                                      from config/opencode.json (model= overrides), no effort=
+  queue list                         spawns waiting for a slot, in start order: moved ones (latest move first),
+                                     then tasks with a ticket, then the rest; queue order within each
+  queue first <T> [hat=]             move the task's waits (all its hats, or that one) to the head
+  queue drop <T> [hat=]              drop a wait so it never starts (hat= needed when several hats wait)
   session list | session set <S|agent> key=value... (status pr_url claude_session_id pane_id workspace_id base brief)
   close <S|agent> [keep-worktree] [keep-scratch] [force] [force-unfinished]
                                      (external sessions are only untracked; the landed-work test below
@@ -4111,7 +4148,7 @@ Task states:    """ + ", ".join(TASK_STATES) + """
 Session states: """ + ", ".join(SESSION_STATES))
 
 
-COMMANDS = {"task": cmd_task, "log": cmd_log, "q": cmd_q, "spawn": cmd_spawn, "session": cmd_session,
+COMMANDS = {"task": cmd_task, "log": cmd_log, "q": cmd_q, "spawn": cmd_spawn, "session": cmd_session, "queue": cmd_queue,
             "prompt": cmd_prompt, "relay": cmd_relay, "relay-post": cmd_relay_post, "plan": cmd_plan, "gate": cmd_gate, "merge": cmd_merge, "close": cmd_close, "adopt": cmd_adopt, "watch": cmd_watch, "status": cmd_status,
             "brief": cmd_brief, "landed": cmd_landed, "doctor": cmd_doctor, "ack": cmd_ack, "hook": cmd_hook, "paths": cmd_paths, "start": cmd_start, "coordinator": cmd_coordinator, "runtime": cmd_runtime, "configure": cmd_configure, "name": cmd_name, "lock": cmd_lock, "help": cmd_help}
 

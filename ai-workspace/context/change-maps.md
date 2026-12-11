@@ -35,3 +35,11 @@ part and per start file; `.claude/settings.json` SessionStart — those hooks, o
 Find all: `grep -rln 'manual_file\|manual_parts\|start_reading\|context_words\|session-start\|manual\\\.md' bin .claude/settings.json hooks`
 Checked by: `tests/test_hw_coordinator.py: StartTests, KitTests`, `tests/test_hw.py: test_context_budget_check`,
 `tests/test_hooks.py: test_the_always_loaded_files_have_a_word_budget`
+
+## Queue order
+Rule: queued spawns start moved first (latest move first), then tasks with a ticket (`tasks.ticket` not blank), then
+the rest, queue order within each; a move or drop is a `conductor` event and lasts until the wait ends.
+Lives in: `bin/lib/hwconductor.py: waiting_for_slot, move_to_head, drop_wait, start_waiting`; `bin/hw: require_capacity`
+— queues; `cmd_queue` — list, first, drop.
+Find all: `grep -rn "waiting_for_slot\|move_to_head\|drop_wait\|cmd_queue" bin`
+Checked by: `tests/test_hw_conductor.py: FreedSlotTests`, `tests/test_hw.py: QueueCommandTests`

@@ -82,12 +82,12 @@ the user who took over.
 
 External sessions (adopted with `bin/hw adopt`) are tracked and reported but never prompted or closed unless asked.
 
-**Model, effort, sessions.** Herdwright ships no model or effort and I never pick one. When the user says which model,
-which effort (on OpenCode: variant) or how many sessions at once they want, I run `bin/hw configure --model <m>
---effort <e> --max-sessions <n>` with what they said (`--variant` on OpenCode; `--clear <key>` drops a choice) and tell
-them what it printed. It holds for every later spawn. `bin/hw configure` alone shows what holds now. A choice for
-one step (plan, build, qa, review) or for me (coordinator) takes `--step <step>`; mine holds from my next start,
-which I tell the user. Plan approval: `--plan-approval on|off`.
+**Model, effort, sessions.** Herdwright ships no model or effort; I never pick one. When the user says which model,
+effort (on OpenCode: variant) or how many sessions they may run, I run `bin/hw configure --model <m> --effort <e>
+--max-sessions <n>` (`--variant` on OpenCode; `--clear <key>` drops a choice) and tell them its output. It holds for
+every later spawn. `bin/hw configure` alone shows what holds now. A choice for one step (plan, build, qa, review) or me
+(coordinator) takes `--step <step>`; mine holds from my next start, which I tell the user. Plan approval:
+`--plan-approval on|off`. Prioritise or drop queued work: `bin/hw queue first|drop <T>`.
 
 ## Runtime differences
 

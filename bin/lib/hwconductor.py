@@ -73,27 +73,47 @@ def queued_spawn(text):
     return args, None
 
 
+END_OF_WAIT = ("(kind = 'spawn' AND text || ';' LIKE '%; wearing ' || {hat} || ';%') OR "
+               "(kind = 'conductor' AND text LIKE {hat} || ' no longer waits for a slot%')")
+MOVED = " moved to the head of the queue"
+
+
 def waiting_for_slot(conn):
     """Spawns refused for lack of a slot (`queued` events, `<hat> waits for a slot`) on open tasks that nothing has ended
     since: no later spawn of the same task and hat (its spawn event says `; wearing <hat>`) and no conductor event
-    `<hat> no longer waits for a slot`. (task id, hat, latest queued text), oldest wait first; a retry refused again is
-    named once, in its first place."""
+    `<hat> no longer waits for a slot`. (task id, hat, latest queued text), in the order they will start: waits moved to
+    the head (move_to_head) first, the latest move first; then waits of tasks with a ticket; then the rest. Within each,
+    oldest wait first; a retry refused again is named once, in its first place."""
+    hat = "substr(q.text, 1, instr(q.text, ' ') - 1)"
     rows = conn.execute(
-        "SELECT q.task_id, substr(q.text, 1, instr(q.text, ' ') - 1) AS hat, q.text FROM events q JOIN tasks t ON t.id = q.task_id "
-        "WHERE q.kind = 'queued' AND t.status NOT IN ('done', 'cancelled') "
-        "AND q.id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = q.task_id AND ("
-        "(kind = 'spawn' AND text || ';' LIKE '%; wearing ' || substr(q.text, 1, instr(q.text, ' ') - 1) || ';%') OR "
-        "(kind = 'conductor' AND text LIKE substr(q.text, 1, instr(q.text, ' ') - 1) || ' no longer waits for a slot%'))), 0) "
-        "ORDER BY q.id")
+        f"SELECT q.task_id, {hat} AS hat, q.text, TRIM(COALESCE(t.ticket, '')) != '' AS ticketed, "
+        f"(SELECT COALESCE(MAX(id), 0) FROM events WHERE task_id = q.task_id AND kind = 'conductor' AND text = {hat} || '{MOVED}') AS moved, "
+        f"COALESCE((SELECT MAX(id) FROM events WHERE task_id = q.task_id AND ({END_OF_WAIT.format(hat=hat)})), 0) AS ended "
+        "FROM events q JOIN tasks t ON t.id = q.task_id "
+        "WHERE q.kind = 'queued' AND t.status NOT IN ('done', 'cancelled') AND q.id > ended ORDER BY q.id").fetchall()
     waits = {}
-    for tid, hat, text in rows:
-        waits[(tid, hat)] = text  # keeps its first place, with the latest arguments
-    return [(tid, hat, text) for (tid, hat), text in waits.items()]
+    for tid, h, text, ticketed, moved, ended in rows:
+        rank = (-moved,) if moved > ended else (0, not ticketed)  # a move counts only for the wait it was made for
+        waits[(tid, h)] = (rank, text)  # keeps its first place, with the latest arguments
+    order = sorted(waits, key=lambda k: waits[k][0])  # stable: queue order within a rank
+    return [(tid, h, waits[(tid, h)][1]) for tid, h in order]
+
+
+def move_to_head(conn, tid, hats):
+    """Put the task's waits for these hats at the head of the queue, ahead of every earlier move. Recorded last hat
+    first, so the waits keep their order among themselves (the latest move ranks first)."""
+    for hat in reversed(hats):
+        _event(conn, tid, hat + MOVED)
+
+
+def drop_wait(conn, tid, hat):
+    """End a wait without starting it: the user dropped it."""
+    _event(conn, tid, f"{hat} no longer waits for a slot: dropped by the user")
 
 
 def start_waiting(conn, cli, closed):
-    """After `closed` freed slots: start the waiting spawns oldest first, each through `bin/hw spawn` with exactly the
-    arguments it was queued with, so every gate and max_running apply as for a person. Exit 75 means no slot is left:
+    """After `closed` freed slots: start the waiting spawns in waiting_for_slot's order, each through `bin/hw spawn` with
+    exactly the arguments it was queued with, so every gate and max_running apply as for a person. Exit 75 means no slot is left:
     the rest keep waiting. One that is not started (refused, changed, failed) no longer waits, so it is reported once.
     Returns one wake line, or none when nothing waited."""
     waiting = waiting_for_slot(conn)

@@ -1796,5 +1796,99 @@ class HwTests(unittest.TestCase):
                     self.assertEqual(self.z.live_agents(), {})
 
 
+class QueueCommandTests(unittest.TestCase):
+    """`bin/hw queue list | first <T> [hat=] | drop <T> [hat=]`: what waits for a slot, in the order it will start."""
+    setUp = HwTests.setUp
+
+    def queued(self, *waits):
+        conn = self.z.db()
+        self.addCleanup(conn.close)
+        conn.execute("INSERT OR IGNORE INTO tasks(id,title,ticket,worktype,status,created_at,updated_at) VALUES (20,'Role guard','ABC-20','story','active','x','x')")
+        conn.execute("INSERT OR IGNORE INTO tasks(id,title,worktype,status,created_at,updated_at) VALUES (21,'Other','story','active','x','x')")
+        for tid, hat in waits:
+            conn.execute("INSERT INTO events(task_id, ts, kind, text) VALUES (?,'x','queued',?)",
+                         (tid, self.z.hwconductor.queue_text(hat, [str(tid), f"hat={hat}"])))
+        conn.commit()
+        return conn
+
+    def queue(self, *args, lock=True):
+        with patch.object(self.z, "holds_lock", return_value=lock), patch.object(self.z, "read_lock", return_value=None):
+            self.z.cmd_queue(list(args))
+
+    def order(self, conn):
+        return [(r[0], r[1]) for r in self.z.hwconductor.waiting_for_slot(conn)]
+
+    def events(self, conn):
+        return conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+
+    def test_list_shows_waits_in_start_order(self):
+        self.queued((21, "qa"), (20, "review"))
+        self.queue("list")
+        lines = self.output.getvalue().splitlines()
+        self.assertEqual([line.split() for line in lines], [["T20", "ABC-20", "review", "Role", "guard"], ["T21", "-", "qa", "Other"]])
+
+    def test_list_with_nothing_queued(self):
+        self.queued()
+        self.queue("list")
+        self.assertEqual(self.output.getvalue(), "nothing queued\n")
+
+    def test_first_moves_a_wait_to_the_head(self):
+        conn = self.queued((20, "qa"), (21, "qa"))
+        self.queue("first", "T21")
+        self.assertEqual(self.order(conn), [(21, "qa"), (20, "qa")])
+        self.output.truncate(0)
+        self.queue("list")
+        self.assertTrue(self.output.getvalue().lstrip("\0").startswith("T21"))
+
+    def test_first_or_drop_without_a_wait_is_refused(self):
+        conn = self.queued((21, "qa"))
+        before = self.events(conn)
+        for args in (("first", "T20"), ("drop", "T20"), ("first", "T99")):
+            with self.assertRaises(SystemExit) as e:
+                self.queue(*args)
+            self.assertNotEqual(e.exception.code, 0)
+            self.assertIn(f"{args[1]} has no queued spawn", self.output.getvalue())
+        self.assertEqual(self.events(conn), before)
+
+    def test_first_moves_all_of_a_tasks_waits_keeping_their_order(self):
+        conn = self.queued((21, "qa"), (20, "qa"), (20, "review"))
+        self.queue("first", "T21")  # T21 ahead of ticketed work first, so the next move shows
+        self.queue("first", "T20")
+        self.assertEqual(self.order(conn), [(20, "qa"), (20, "review"), (21, "qa")])
+
+    def test_first_with_hat_moves_only_that_hat(self):
+        conn = self.queued((21, "qa"), (20, "qa"), (20, "review"))
+        self.queue("first", "T20", "hat=review")
+        self.assertEqual(self.order(conn), [(20, "review"), (20, "qa"), (21, "qa")])
+
+    def test_drop_of_a_task_with_two_waits_needs_the_hat(self):
+        conn = self.queued((20, "qa"), (20, "review"))
+        before = self.events(conn)
+        with self.assertRaises(SystemExit) as e:
+            self.queue("drop", "T20")
+        self.assertNotEqual(e.exception.code, 0)
+        self.assertIn("qa, review", self.output.getvalue())
+        self.assertEqual(self.events(conn), before)
+        self.queue("drop", "T20", "hat=qa")
+        self.assertEqual(self.order(conn), [(20, "review")])
+
+    def test_drop_removes_a_wait(self):
+        conn = self.queued((20, "qa"), (21, "qa"))
+        self.queue("drop", "T20")
+        self.assertEqual(self.order(conn), [(21, "qa")])
+        self.assertEqual(tuple(conn.execute("SELECT kind, text FROM events WHERE task_id=20 ORDER BY id DESC").fetchone()),
+                         ("conductor", "qa no longer waits for a slot: dropped by the user"))
+
+    def test_changing_the_queue_needs_the_lock(self):
+        conn = self.queued((20, "qa"))
+        for args in (("first", "T20"), ("drop", "T20")):
+            with self.assertRaises(SystemExit):
+                self.queue(*args, lock=False)
+            self.assertIn("doesn't hold the Herdwright lock", self.output.getvalue())
+        self.assertEqual(self.order(conn), [(20, "qa")])
+        self.queue("list", lock=False)
+        self.assertIn("T20", self.output.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

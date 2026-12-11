@@ -147,26 +147,27 @@ class FreedSlotTests(ConductorCase):
         self.assertEqual(hwconductor.queued_spawn(text), (self.args(20, "qa"), None))
 
     def test_the_oldest_waiting_spawn_starts_with_its_queued_arguments(self):
+        self.unticketed(22)
         self.waits(21, "qa")
-        self.waits(20, "review")
+        self.waits(22, "review")
         sid = self.closable("build")
         cli = self.cli(spawn=[(0, "ok"), (75, "hw: queued")])
         wake = self.tick(cli)
-        self.assertEqual(self.spawns(cli), [["spawn", *self.args(21, "qa")], ["spawn", *self.args(20, "review")]])
+        self.assertEqual(self.spawns(cli), [["spawn", *self.args(21, "qa")], ["spawn", *self.args(22, "review")]])
         self.assertEqual(len(wake), 1)
         self.assertIn(f"S{sid} closed: a slot is free; started T21 qa (bin/hw spawn {' '.join(self.args(21, 'qa'))})", wake[0])
-        self.assertIn("still waiting for a slot: T20 review", wake[0])
+        self.assertIn("still waiting for a slot: T22 review", wake[0])
         self.assertEqual(self.tick(self.cli()), [])  # nothing closed this time: nothing tried
 
-    def test_waiting_spawns_start_oldest_first_until_no_slot_is_left(self):
+    def test_waiting_spawns_start_in_start_order_until_no_slot_is_left(self):
         self.waits(20, "qa")
         self.waits(21, "qa")
         self.waits(20, "review")
         self.closable("build")
         cli = self.cli(spawn=[(0, "ok"), (0, "ok"), (75, "hw: queued")])
         self.tick(cli)
-        self.assertEqual([c[1] + c[-1] for c in self.spawns(cli)], ["20hat=qa", "21hat=qa", "20hat=review"])
-        self.assertEqual([(r[0], r[1]) for r in hwconductor.waiting_for_slot(self.conn)], [(20, "review")])  # still waits
+        self.assertEqual([c[1] + c[-1] for c in self.spawns(cli)], ["20hat=qa", "20hat=review", "21hat=qa"])
+        self.assertEqual([(r[0], r[1]) for r in hwconductor.waiting_for_slot(self.conn)], [(21, "qa")])  # still waits
 
     def test_a_refused_spawn_is_reported_once_and_the_next_one_is_tried(self):
         self.waits(20, "qa")
@@ -228,6 +229,87 @@ class FreedSlotTests(ConductorCase):
         self.waits(21, "qa")
         self.waits(20, "qa")  # refused twice: named once, in its first place
         self.assertEqual([(r[0], r[1]) for r in hwconductor.waiting_for_slot(self.conn)], [(20, "qa"), (21, "qa")])
+
+    def unticketed(self, tid):
+        self.conn.execute("INSERT INTO tasks(id,title,worktype,status,created_at,updated_at) VALUES (?,'No ticket','story','active','x','x')", (tid,))
+        self.conn.commit()
+
+    def test_unticketed_waits_keep_queue_order(self):
+        self.unticketed(22)
+        self.waits(22, "qa")
+        self.waits(21, "qa")
+        self.waits(22, "review")
+        self.assertEqual([(r[0], r[1]) for r in hwconductor.waiting_for_slot(self.conn)], [(22, "qa"), (21, "qa"), (22, "review")])
+
+    def order(self):
+        return [(r[0], r[1]) for r in hwconductor.waiting_for_slot(self.conn)]
+
+    def test_a_ticketed_wait_starts_before_an_unticketed_one_queued_earlier(self):
+        self.waits(21, "qa")
+        self.waits(20, "review")
+        self.closable("build")
+        cli = self.cli(spawn=[(0, "ok"), (0, "ok")])
+        self.tick(cli)
+        self.assertEqual(self.spawns(cli), [["spawn", *self.args(20, "review")], ["spawn", *self.args(21, "qa")]])
+
+    def test_queue_order_holds_within_ticketed_and_unticketed_work(self):
+        self.unticketed(22)
+        self.conn.execute("INSERT INTO tasks(id,title,ticket,worktype,status,created_at,updated_at) VALUES (23,'Ticketed','ABC-23','story','active','x','x')")
+        for tid in (21, 20, 22, 23):
+            self.waits(tid, "qa")
+        self.assertEqual(self.order(), [(20, "qa"), (23, "qa"), (21, "qa"), (22, "qa")])
+
+    def test_a_blank_ticket_is_no_ticket(self):
+        self.conn.execute("UPDATE tasks SET ticket='' WHERE id=21")
+        self.waits(21, "qa")
+        self.waits(20, "qa")
+        self.assertEqual(self.order(), [(20, "qa"), (21, "qa")])
+
+    def test_a_wait_moved_to_the_head_starts_first(self):
+        self.waits(20, "qa")
+        self.waits(21, "qa")
+        hwconductor.move_to_head(self.conn, 21, ["qa"])
+        self.conn.commit()
+        self.closable("build")
+        cli = self.cli(spawn=[(0, "ok"), (75, "hw: queued")])
+        self.tick(cli)
+        self.assertEqual(self.spawns(cli), [["spawn", *self.args(21, "qa")], ["spawn", *self.args(20, "qa")]])
+
+    def test_the_latest_move_is_at_the_head(self):
+        self.unticketed(22)
+        for tid in (20, 21, 22):
+            self.waits(tid, "qa")
+        hwconductor.move_to_head(self.conn, 21, ["qa"])
+        hwconductor.move_to_head(self.conn, 22, ["qa"])
+        self.conn.commit()
+        self.assertEqual(self.order(), [(22, "qa"), (21, "qa"), (20, "qa")])
+
+    def test_a_move_holds_until_the_spawn_starts(self):
+        self.waits(20, "qa")
+        self.waits(21, "qa")
+        hwconductor.move_to_head(self.conn, 21, ["qa"])
+        self.conn.commit()
+        self.closable("build")
+        cli = self.cli(spawn=[(75, "hw: queued")])
+        self.tick(cli)
+        self.waits(21, "qa")  # the retry was refused again: require_capacity queued it again
+        self.assertEqual(self.spawns(cli), [["spawn", *self.args(21, "qa")]])
+        self.assertEqual(self.order(), [(21, "qa"), (20, "qa")])
+        self.closable("review")
+        self.tick(self.cli(spawn=[(0, "ok"), (75, "hw: queued")]))  # T21 qa starts
+        self.waits(21, "qa")  # queued again later: a new wait, without the old move
+        self.assertEqual(self.order(), [(20, "qa"), (21, "qa")])
+
+    def test_a_dropped_wait_never_starts(self):
+        self.waits(20, "qa")
+        self.waits(21, "qa")
+        hwconductor.drop_wait(self.conn, 20, "qa")
+        self.conn.commit()
+        self.closable("build")
+        cli = self.cli(spawn=[(0, "ok"), (0, "ok")])
+        wake = self.tick(cli)
+        self.assertEqual(self.spawns(cli), [["spawn", *self.args(21, "qa")]])
+        self.assertNotIn("T20 qa", wake[0])
 
     def test_a_close_with_nothing_waiting_wakes_nobody(self):
         self.waits(20, "build")  # spawned since (the session below): no longer waiting
