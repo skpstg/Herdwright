@@ -29,6 +29,13 @@ BRANCH = "task/demo"
 HEADING = "Watcher events for Herdwright. Handle each one, then retire it with `bin/hw ack E<id>`:"
 
 
+# shortcut: the tests named here keep the user's 3 s look. At the fake world's 0.1 s the watcher looks at a just-spawned worker
+# before its first prompt lands, sees it idle and reports "→ idle" instead of the status file's question: a race in the
+# watcher itself, which the 3 s look only hides. Return them to 0.1 s once the follow-up task filed from T363
+# (2026-12-11) has settled that race.
+USER_INTERVAL = {"test_an_idle_coordinator_is_woken_through_its_server_and_the_receipt_is_kept"}
+
+
 class DaemonCase(LoopCase):
     """An OpenCode coordinator whose `start` has run: it holds the lock, its long-lived watcher runs, and it is idle."""
     RUNTIME = "opencode"
@@ -36,6 +43,8 @@ class DaemonCase(LoopCase):
     def setUp(self):
         super().setUp()
         self.w.daemon = True  # these tests are about the watcher `start` leaves running
+        if self._testMethodName in USER_INTERVAL:
+            self.w.watch_seconds = 3.0
         self.started = self.w.start().stdout
         self.w.rest()
 

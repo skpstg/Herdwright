@@ -393,7 +393,7 @@ class StartTests(CoordinatorCase):
                 patch.object(self.z, "watcher_alive", return_value=4321):
             self.assertEqual(self.z.arm_watcher(), 4321)
             self.assertEqual(log.read_text(), "why the last watcher ended\n")  # the whole lines in the last half of the limit
-            self.assertEqual(popen.call_args.args[0][-2:], ["watch", "--daemon"])
+            self.assertEqual(popen.call_args.args[0][-3:], ["watch", "--daemon", "3.0"])  # a user's watcher looks every 3 s
             log.write_text("short\n")
             self.z.arm_watcher()
             self.assertEqual(log.read_text(), "short\n")

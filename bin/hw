@@ -3079,7 +3079,7 @@ def cmd_watch(args):
     until_idle = "--exit-when-idle" in args  # the Stop hook's watcher gives up when no work is tracked any more
     idle_ticks, tracked = 0, True
     rest = [a for a in args if not a.startswith("--")]
-    interval = float(rest[0]) if rest else 3.0
+    interval = float(rest[0]) if rest else WATCH_SECONDS
     db().close()
     require_lock()
     record, pane = (coordinator_record(), me()["pane"]) if daemon else (None, None)
@@ -3667,6 +3667,7 @@ def script_findings(label, script, *args, limit=6):
     return [f"{label}:", *(f"  {l[:200]}" for l in lines[:limit]), *([f"  … {len(lines) - limit} more (bin/{script})"] if len(lines) > limit else [])]
 
 
+WATCH_SECONDS = 3.0  # how often a watcher looks at the sessions unless it is told otherwise
 WATCH_LOG_BYTES = 1_000_000  # the long-lived watcher's log is cut back to its last half of this when it has grown past it
 
 
@@ -3679,7 +3680,7 @@ def arm_watcher():
         kept = path.read_bytes()[-WATCH_LOG_BYTES // 2:]
         path.write_bytes(kept.partition(b"\n")[2] or kept)  # from its first whole line
     with open(path, "a") as log:
-        subprocess.Popen([sys.executable, str(HW_HOME / "bin" / "hw"), "watch", "--daemon"], stdout=log, stderr=subprocess.STDOUT,
+        subprocess.Popen([sys.executable, str(HW_HOME / "bin" / "hw"), "watch", "--daemon", str(WATCH_SECONDS)], stdout=log, stderr=subprocess.STDOUT,
                          start_new_session=True)
     for _ in range(20):
         time.sleep(0.25)

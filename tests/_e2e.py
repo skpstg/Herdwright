@@ -28,6 +28,8 @@ import store  # noqa: E402
 HW = str(HOME / "bin" / "hw")
 RUN_HW = [sys.executable, str(FAKES / "run_hw.py")]  # the real `bin/hw`, without spawn's wait for a pane's shell
 REPO = "demo"
+PYCACHE = tempfile.mkdtemp(prefix="hw-test-pycache-")  # where run_hw.py keeps bin/hw compiled, for this test run only
+atexit.register(shutil.rmtree, PYCACHE, True)
 BASE = "main"
 RUNTIMES = {"claude": "OnClaude", "opencode": "OnOpenCode"}  # what a test class is called for each (per_runtime)
 # never inherited from the shell that runs the tests: a worker session carries all of these
@@ -58,7 +60,7 @@ def clean_env(home, **extra):
     return env | {"PATH": f"{FAKES / 'bin'}{os.pathsep}{env['PATH']}", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1",
                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
                   "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
-                  "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"} | extra
+                  "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid", "FAKE_PYCACHE_DIR": PYCACHE} | extra
 
 
 def free_port():
@@ -115,6 +117,7 @@ class World:
         self.worktrees = self.root / "worktrees"
         self.script_path = self.root / "agent-script.json"
         self.coordinators, self.servers, self.daemon = {}, {}, False
+        self.watch_seconds = None  # the long-lived watcher's interval when not the fake world's 0.1 s (run_hw.py)
         case.addCleanup(self.stop_watcher)
         for d in (self.profile / "config", self.herdr, self.root / "home"):
             d.mkdir(parents=True)
@@ -136,7 +139,8 @@ class World:
         start the long-lived watcher only in a world that is about it (`self.daemon`): the other tests look through a
         watcher of their own (`watch_once`, `watch_ticks`), and a profile has one watcher at a time."""
         return clean_env(self.root / "home", HW_PROFILE_DIR=str(self.profile), FAKE_HERDR_DIR=str(self.herdr),
-                         FAKE_AGENT_SCRIPT=str(self.script_path), **({} if self.daemon else {"FAKE_NO_WATCHER": "1"})
+                         FAKE_AGENT_SCRIPT=str(self.script_path), **({} if self.daemon else {"FAKE_NO_WATCHER": "1"}),
+                         **({"FAKE_WATCH_SECONDS": str(self.watch_seconds)} if self.watch_seconds else {})
                          ) | (coordinator or getattr(self, "me", {}))
 
     def git(self, *args, cwd=None, check=True):
