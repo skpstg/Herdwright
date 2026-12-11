@@ -15,6 +15,12 @@
       "Bash(git commit:*)",
       "Bash(gh pr list:*)",
       "Bash(gh pr view:*)"
+    ],
+    "deny": [
+      "Read(./**/__pycache__/**)",
+      "Read(./**/.pytest_cache/**)",
+      "Read(./**/.mypy_cache/**)",
+      "Read(./**/.ruff_cache/**)"
     ]
   },
   "hooks": {
