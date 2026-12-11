@@ -117,6 +117,22 @@ class ChecksTests(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(int(pidfile.read_text()), 0)
 
+    def test_run_shell_returns_only_after_the_check_s_leftover_child_is_gone(self):
+        """Under load the killed child stayed visible (a zombie) for a while after run_shell returned (T357)."""
+        pidfile = Path(self.tmp.name) / "child.pid"
+        code, out, _ = checks.run_shell(f"sleep 30 & echo $! > {pidfile}; echo started", self.tmp.name, 20,
+                                        os.environ.copy())
+        self.assertEqual((code, out.strip()), (0, "started"))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pidfile.read_text()), 0)
+
+    def test_run_shell_waits_for_the_killed_group_only_a_bounded_time(self):
+        started = time.monotonic()
+        with patch.object(checks.os, "killpg", side_effect=PermissionError):  # a group that never answers "gone"
+            code, out, timed_out = checks.run_shell("echo hi; exit 3", self.tmp.name, 20, os.environ.copy())
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual((code, out.strip(), timed_out), (3, "hi", False))
+
     def test_missing_cwd_fails_clearly_and_show_lists_checks(self):
         self.repos["fake"]["checks"] = {"x": {"cmd": "true", "cwd": "gone"}}
         code, out, _ = self.run_main("run", "fake")

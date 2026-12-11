@@ -675,11 +675,17 @@ class HwTests(unittest.TestCase):
         brief = "\n".join(self.z.render_brief(conn, live={"qa:p1": {"agent_status": "idle"}}))
         self.assertIn("8 more omitted", brief)
         self.assertIn("S1 T1 qa running/idle", brief)
+        commands, real_run = [], self.z.run
         with patch.object(self.z, "cmd_lock"), patch.object(self.z, "holds_lock", return_value=True), \
-                patch.object(self.z, "live_agents", return_value={}), patch.object(self.z, "watcher_alive", return_value=None):
+                patch.object(self.z, "live_agents", return_value={}), patch.object(self.z, "watcher_alive", return_value=None), \
+                patch.object(self.z, "script_findings", return_value=[]), \
+                patch.object(self.z, "run", side_effect=lambda cmd, *a, **k: commands.append(cmd) or real_run(cmd, *a, **k)):
             self.output.truncate(0)
             self.z.cmd_start([])
         self.assertIn("watcher: NOT RUNNING", self.output.getvalue())
+        started = " ".join(" ".join(map(str, cmd)) for cmd in commands)
+        for script in ("hw-crew", "hw-core-sync", "hw-guard"):  # real ones would read the user's own profile (T357)
+            self.assertNotIn(f"bin/{script}", started)
 
     def test_second_watcher_is_refused(self):
         with patch.object(self.z, "require_lock"), patch.object(self.z, "claim_watcher", return_value=False), \

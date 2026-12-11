@@ -82,5 +82,5 @@ Lifecycle skills write only under `ai-workspace/`, apart from other tools' docs:
 
 - The coordinator's operating manual is `manual.md`; Herdwright puts it in the coordinator's context at every
   session start. A worker in a worktree of this repo does not follow it.
-- Test: `cd tests && python3 -B -m unittest discover -v`.
+- Test: `cd tests && python3 -B run_parallel.py` (every class in parallel; failures printed in full).
 - Everything else: `ai-workspace/context/README.md`.

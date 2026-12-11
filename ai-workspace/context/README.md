@@ -29,8 +29,10 @@ Everything the coordinator does by rule is a script in `bin/`; the model is used
 | git hooks | `hooks/` | commit format, budget and public-push checks | `bin/hw-guard` | git |
 
 ## Run and test
-`cd tests && python3 -B -m unittest discover -v` (README "Tests"). Unit tests load scripts with `tests/_load.py`, which
-also points `hwlib.USER_SKILLS` at a folder that does not exist, so installed skills never make a test repo AI-DLC.
+`cd tests && python3 -B run_parallel.py` (README "Tests"): each test class in its own process, 4 at a time (`--jobs N`
+for more), slowest first by the seconds kept in `tests/.timings.json` (gitignored). Unit tests load scripts with
+`tests/_load.py`, which also points `hwlib.USER_SKILLS` at a folder that does not exist, so installed skills never make
+a test repo AI-DLC.
 
 ## Docs index
 - `README.md` (repo root): what Herdwright does; every statement names the test behind it.

@@ -54,6 +54,8 @@ import hwlib  # noqa: E402
 DEFAULT_TIMEOUT = 600  # per check; the Bash tool's own limit is the same
 STATE_DIR = hwlib.PROFILE_DIR / ".cache" / "hw-checks"  # stamps of `skip_unchanged` checks
 NVM_TIMEOUT = 60  # for nvm to name the node a version resolves to; it reads, never downloads
+GROUP_GONE_WAIT = 5  # seconds to wait for a killed check's process group to be reaped (T357: took at most 8 ms idle)
+GROUP_GONE_POLL = 0.005
 
 
 class ChecksError(Exception):
@@ -138,7 +140,8 @@ def run_check(check, base, default_timeout, tail, env=None):
 def run_shell(cmd, cwd, timeout, env):
     """(exit code, stdout and stderr together, timed out). The shell runs in its own process group, killed when the
     shell ends or times out (or this run is stopped), and writes to a file, not a pipe: a child a check leaves running,
-    such as a test runner's worker, can neither keep the check from ending nor outlive it."""
+    such as a test runner's worker, can neither keep the check from ending nor outlive it: it returns once the killed
+    group is gone (or after GROUP_GONE_WAIT)."""
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -151,8 +154,24 @@ def run_shell(cmd, cwd, timeout, env):
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
+            wait_until_group_gone(proc.pid)
         out.seek(0)
         return code, out.read().decode(errors="replace"), timed_out
+
+
+def wait_until_group_gone(group):
+    """A killed child stays visible, as a zombie, until the system reaps it; under load that can outlast the shell.
+    While anything is left in the group, signal 0 succeeds or (macOS, zombies only) raises PermissionError; once it is
+    empty, ProcessLookupError."""
+    deadline = time.monotonic() + GROUP_GONE_WAIT
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass
+        time.sleep(GROUP_GONE_POLL)
 
 
 def run_all(checks, base, default_timeout=DEFAULT_TIMEOUT, tail=15, keep_going=False, env=None, install=None,
