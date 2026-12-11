@@ -233,7 +233,7 @@ class ToolInsideItselfTests(AssignCase):
                      "A **small** task (one repo, no decision left open in the brief, about an hour of work or less) skips the plan "
                      "session: I mark it at intake (`task add … size=small`), tell the user, and its build writes the plan itself; "
                      "they can overrule me (`task set <T> size=normal|small`).",
-                     "A choice for one step (plan, build, qa, review) or for me (coordinator) takes `--step <step>`; mine holds "
+                     "A choice for one step (plan, build, qa, review) or me (coordinator) takes `--step <step>`; mine holds "
                      "from my next start, which I tell the user. Plan approval: `--plan-approval on|off`."):
             self.assertIn(part, manual)
         intake = " ".join((HOME / ".claude" / "skills" / "new-task" / "SKILL.md").read_text().split())
@@ -256,9 +256,9 @@ class ToolInsideItselfTests(AssignCase):
 
     def test_the_manual_and_onboarding_leave_model_effort_and_sessions_to_the_user_and_name_the_command(self):
         manual = " ".join(MANUAL.read_text().split())
-        for part in ("Herdwright ships no model or effort and I never pick one.",
-                     "I run `bin/hw configure --model <m> --effort <e> --max-sessions <n>` with what they said",
-                     "`--clear <key>` drops a choice) and tell them what it printed. It holds for every later spawn.",
+        for part in ("Herdwright ships no model or effort; I never pick one.",
+                     "I run `bin/hw configure --model <m> --effort <e> --max-sessions <n>` with their values",
+                     "`--clear <key>` drops a choice) and tell them its output. It holds for every later spawn.",
                      "what is not set there is not passed, so the user's own Claude Code default applies",
                      "so a model is needed: `coordinator` asks for it once, in the terminal"):
             self.assertIn(part, manual)
