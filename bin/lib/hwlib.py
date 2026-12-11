@@ -207,12 +207,6 @@ def plan_session_writes(plan, worktree):
     return [str(plan.relative_to(worktree)), AIDLC_CONTEXT]
 
 
-def inside_or_holds(path, other):
-    """Whether the relative path `path` is `other`, lies inside it or is a folder that holds it."""
-    a, b = Path(path.rstrip("/")).parts, Path(other).parts
-    return a[:len(b)] == b[:len(a)]
-
-
 def aidlc_skills(worktree):
     """{skill: its SKILL.md} for the five AI-DLC skills when every one is installed, each from the first of the
     user-level folder and the repository's skill folders that has it (the user-level copy is the one Claude Code loads),
@@ -492,7 +486,7 @@ def is_test_first_plan(text):
 # and the behaviour to protect is a table of its own; its steps say `Verify:` and carry no finish line.
 AIDLC_STORIES = "User stories and tests"
 SCENARIO = re.compile(r"^[ \t]*Scenario:[ \t]*(.+)$", re.M)
-SCENARIO_TEST = re.compile(r"^[ \t]*Test:[ \t]*\S", re.M)
+SCENARIO_TEST = re.compile(r"^[ \t]*Test:[ \t]*(\S.*)$", re.M)
 
 
 def is_aidlc_plan(text):

@@ -329,6 +329,12 @@ def target_session(conn, session=None, as_hw=False, env=None):
     return caller
 
 
+def inside_or_holds(path, other):
+    """Whether the relative path `path` is `other`, lies inside it or is a folder that holds it."""
+    a, b = Path(path.rstrip("/")).parts, Path(other).parts
+    return a[:len(b)] == b[:len(a)]
+
+
 def session_leftovers(worktree, scratch, start, since, own=()):
     """What appeared untracked in the worktree since the session started (a tool's output folder, say): the untracked
     paths written since `since` (a timestamp), when removing them alone returns the worktree to `start` (a plan session's `core_start`), else
@@ -336,7 +342,7 @@ def session_leftovers(worktree, scratch, start, since, own=()):
     removing it never restores it, and a tracked file is never one of them. What the session may write, `own`
     (hwlib.plan_session_writes), and a folder holding it are never removed."""
     left_out = hwlib.left_out_entries(worktree, scratch)
-    mine = lambda path: any(hwlib.inside_or_holds(path, o) for o in own)
+    mine = lambda path: any(inside_or_holds(path, o) for o in own)
     new = [path for code, path in hwlib.uncommitted(worktree)
            if code == "??" and not hwlib.is_cache_leftover(code, path) and Path(path).parts[0] not in left_out
            and not mine(path) and os.lstat(Path(worktree) / path).st_mtime >= since]

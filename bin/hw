@@ -1762,7 +1762,7 @@ def plan_shown(conn, tid, repo):
     print(f"plan  {plan}\nbrief {s['brief']}")
     if hwlib.is_aidlc_plan(text):  # its new tests are its scenarios' tests
         sections = {hwlib.PLAN_TEST_SECTIONS[0]: hwlib.section_rows(hwlib.plan_section(text, hwlib.PLAN_TEST_SECTIONS[0])),
-                    hwlib.AIDLC_STORIES: [f"{name} | " + " ".join(re.findall(r"^[ \t]*Test:[ \t]*(.+)$", lines, re.M))
+                    hwlib.AIDLC_STORIES: [f"{name} | " + " ".join(hwlib.SCENARIO_TEST.findall(lines))
                                           for name, lines in hwlib.plan_scenarios(text)]}
     else:
         sections = {title: hwlib.section_rows(hwlib.plan_section(text, title)) for title in hwlib.PLAN_TEST_SECTIONS}

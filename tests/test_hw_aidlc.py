@@ -228,6 +228,9 @@ class PlanSessionTests(AidlcCase):
 class GateTests(AidlcCase):
     def test_plan_check_and_the_build_gate_read_the_change_folder_plan(self):
         self.spawn_plan_and_finish()
+        shown = self.hw(self.z.cmd_plan, "check", "T20")
+        self.assertIn("## User stories and tests\na guest is refused | tests/test_guard.py test_a_guest_is_refused.", shown)
+        self.assertIn("| an admin passes | no test | test_an_admin_passes |", shown)
         self.assertIn("recorded; a build may start on T20", self.hw(self.z.cmd_plan, "check", "T20", "ok"))
         build = self.session(self.spawn("build"))
         self.assertEqual(build["plan"], str(self.change_plan))
