@@ -900,6 +900,48 @@ class CoreSyncMergeResolutionTests(unittest.TestCase):
                          "the sync would carry profile/p.md under profile/ onto main: refused; main is unchanged")
 
 
+class CoreSyncLeftOutTests(unittest.TestCase):
+    """Change folders (ai-workspace/changes/) never go to main, but unlike profile/ they do not stop the sync: a commit
+    is picked without them."""
+    setUp, git, commit, sync, core_diff = (CoreSyncMergeResolutionTests.setUp, CoreSyncMergeResolutionTests.git,
+                                           CoreSyncMergeResolutionTests.commit, CoreSyncMergeResolutionTests.sync,
+                                           CoreSyncMergeResolutionTests.core_diff)
+
+    def test_a_mixed_commit_is_picked_without_its_change_folder(self):
+        sha = self.commit("Add context and plan", {"ai-workspace/context/c.md": "c\n", "ai-workspace/changes/x/plan.md": "p\n"})
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.git("show", "main:ai-workspace/context/c.md").stdout, "c\n")
+        self.assertEqual(self.git("ls-tree", "-r", "--name-only", "main", "ai-workspace/changes").stdout, "")
+        self.assertEqual(self.git("log", "-1", "--format=%B", "main").stdout.strip(),
+                         f"Add context and plan\n\n(cherry picked from commit {sha})")
+        self.assertEqual(self.git("show", "profile/me:ai-workspace/changes/x/plan.md").stdout, "p\n")  # merged back, kept
+
+    def test_a_change_folder_only_commit_is_left_out(self):
+        sha = self.commit("Record plan progress", {"ai-workspace/changes/x/plan.md": "p\n"})
+        main_before = self.git("rev-parse", "main").stdout.strip()
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, rf"left-out +{sha[:9]} Record plan progress")
+        self.assertEqual(self.git("rev-parse", "main").stdout.strip(), main_before)
+
+    def test_a_later_commit_touching_both_syncs_without_conflict(self):
+        self.commit("Add context and plan", {"ai-workspace/context/c.md": "c\n", "ai-workspace/changes/x/plan.md": "p\n"})
+        self.assertEqual(self.sync().returncode, 0)
+        self.commit("Change both", {"ai-workspace/context/c.md": "c2\n", "ai-workspace/changes/x/plan.md": "p2\n"})
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("cherry-picked 1 commit(s) onto main", r.stdout)
+        self.assertEqual(self.git("show", "main:ai-workspace/context/c.md").stdout, "c2\n")
+        self.assertEqual(self.core_diff(), ["ai-workspace/changes/x/plan.md"])
+
+    def test_a_result_that_would_carry_a_change_folder_is_refused(self):
+        sync = _load.load("hw-core-sync")
+        self.assertEqual(sync.outcome_problem("profile/me", ["a", "ai-workspace/changes/x/plan.md"], []),
+                         "the sync would carry ai-workspace/changes/x/plan.md onto main, which it leaves out: refused; "
+                         "main is unchanged")
+
+
 class SessionRefTests(unittest.TestCase):
     def test_session_ref(self):
         z = _load.load("hw")

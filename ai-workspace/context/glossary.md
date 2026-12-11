@@ -10,3 +10,4 @@
 | finish | the end of a hat session: checks the plan, records a verdict | `finish` | `bin/lib/hwemployee.py` |
 | verdict | a review's or QA's result: `clean` or `blockers` | `VERDICTS` | `bin/lib/hwemployee.py` |
 | core / profile | shared code on `main` / one user's data, never on `main` | `PROFILE_ENTRY`, `core_tree` | `bin/lib/hwlib.py` |
+| left out (core sync) | paths the core sync never carries to `main` but that do not stop it: change folders; a commit is picked without them | `LEFT_OUT`, `left_out`, `strip_left_out` | `bin/hw-core-sync` |
