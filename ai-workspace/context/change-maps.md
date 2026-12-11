@@ -31,10 +31,24 @@ Rule: the coordinator, and no worker, gets `manual.md`, `profile.md` and `lesson
 they have a word budget. `AGENTS.md` is not among them: it is the repo file, under maintain-context's own budget.
 Lives in: `bin/hw: manual_file, manual_parts, start_reading, session_start_hook` — Claude Code, one hook per manual
 part and per start file; `.claude/settings.json` SessionStart — those hooks, one entry each; `bin/hw: coordinator_kit`
-— OpenCode's `instructions`; `bin/hw: context_words` — the budget; `hooks/pre-commit` — the files whose commit runs it.
+— OpenCode's `instructions`; `bin/hw: context_words` — the budget; `hooks/pre-commit` — the files whose commit runs it; `bin/hw: cmd_tidy` and
+`bin/lib/hwtidy.py` — what could be pruned, suggested by `context_line` from 90% of the budget.
 Find all: `grep -rln 'manual_file\|manual_parts\|start_reading\|context_words\|session-start\|manual\\\.md' bin .claude/settings.json hooks`
 Checked by: `tests/test_hw_coordinator.py: StartTests, KitTests`, `tests/test_hw.py: test_context_budget_check`,
-`tests/test_hooks.py: test_the_always_loaded_files_have_a_word_budget`
+`tests/test_hooks.py: test_the_always_loaded_files_have_a_word_budget`, `tests/test_hw_tidy.py`
+
+## Worker rules kit
+Rule: a worker loads core rules, the profile sections for its hat and its charter before its brief; the rest is in
+skills it reads on demand (T350). A profile `## ` section with `<!-- hats: ... -->` on its next line loads only for
+those hats. The PR checklist is in build's `raise-pr` skill; the helper scripts are in the shared `helpers` skill
+(review, qa) and in `raise-pr` (build). A charter stays under 150 words (`hwemployee.validate_manifest`).
+Lives in: `bin/hw: worker_rules_text, hat_kit` — the kit; `bin/lib/hwlib.py: profile_rules_for` — the filter;
+`templates/worker-rules.md`, `templates/hats/<hat>/hat.md`, `templates/hats/build/skills/raise-pr/SKILL.md`,
+`templates/skills/helpers/SKILL.md`; skill lists `templates/hats/<hat>/capabilities.json` and
+`bin/lib/hwemployee.py: AIDLC_HAT_SKILLS`; `profile.template/rules.md` — the marker's note; the user's map of
+sections to hats: `profile/bin/check-worker-rules` (profile).
+Find all: `grep -rln "profile_rules_for\|worker_rules_text\|hats: " bin templates profile.template`
+Checked by: `tests/test_hw_worker_rules.py`, `tests/test_hw_worker_skills.py`, `profile/bin/check-worker-rules`
 
 ## Queue order
 Rule: queued spawns start moved first (latest move first), then tasks with a ticket (`tasks.ticket` not blank), then

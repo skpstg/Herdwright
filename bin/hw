@@ -49,6 +49,7 @@ import hwemployee as emp  # noqa: E402
 import hwgates  # noqa: E402
 import hwlib  # noqa: E402
 import hwpr  # noqa: E402
+import hwtidy  # noqa: E402
 
 HW_HOME = Path(__file__).resolve().parent.parent
 PROFILE_DIR = Path(os.environ.get("HW_PROFILE_DIR") or HW_HOME / "profile").expanduser().resolve()
@@ -3495,9 +3496,11 @@ def context_line():
     total = sum(words.values())
     detail = ", ".join(f"{n} {w}" for n, w in sorted(words.items(), key=lambda kv: -kv[1]))
     if total > budget:
-        return (f"context: OVER BUDGET, {total} words of {budget} always loaded ({detail}). Prune, or move content into a "
+        line = (f"context: OVER BUDGET, {total} words of {budget} always loaded ({detail}). Prune, or move content into a "
                 "skill that loads when needed (`learn` skill); don't grow these files")
-    return f"context: {total} of {budget} words always loaded ({detail})"
+    else:
+        line = f"context: {total} of {budget} words always loaded ({detail})"
+    return line + ("; `bin/hw tidy` proposes what to prune" if total * 10 >= budget * 9 else "")
 
 
 def cmd_doctor(args):
@@ -3507,6 +3510,75 @@ def cmd_doctor(args):
     if over or "--quiet" not in args:
         print(context_line(), file=sys.stderr if over else sys.stdout)
     sys.exit(1 if over else 0)
+
+
+TIDY_USAGE = "tidy | tidy apply <n> ..."
+
+
+def tidy_files():
+    """[(name, path, editable)] in the rank order of keeping a duplicate: the manual (read only), the always-loaded
+    profile files, then the knowledge files and the repo notes by path. rules.md, sub-folders and JSON are not read."""
+    knowledge = PROFILE_DIR / "knowledge"
+    files = [(manual_file(), False)] + [(f, True) for f in start_reading()]
+    files += [(f, True) for f in sorted([*knowledge.glob("*.md"), *knowledge.glob("repos/*.md")])]
+    return [(f.name if f == manual_file() else str(f.relative_to(PROFILE_DIR)), f, editable)
+            for f, editable in files if f.is_file()]
+
+
+def tidy_proposal_file():
+    return PROFILE_DIR / ".cache" / "tidy.json"
+
+
+def cmd_tidy(args, today=None):
+    """tidy | tidy apply <n> ... — proposals to drop duplicate lines, always-loaded lines citing a Herdwright file or test
+    and stale "as of" facts from the profile's lessons and knowledge files (hwtidy). `tidy` prints them numbered and changes no file;
+    `tidy apply` drops only the items named, all or none, and only while the files still hold their lines."""
+    if args and args[0] == "apply":
+        return tidy_apply(args[1:])
+    if args:
+        die(TIDY_USAGE)
+    files = [(name, path.read_text(), editable) for name, path, editable in tidy_files()]
+    always = {f.name for f in start_reading()}
+    items = hwtidy.proposals(files, HW_HOME, today or datetime.now().date(), always)
+    proposal = tidy_proposal_file()
+    if not items:
+        proposal.unlink(missing_ok=True)
+        print("nothing to propose")
+        return
+    proposal.parent.mkdir(parents=True, exist_ok=True)
+    proposal.write_text(json.dumps(items, indent=1))
+    for n, it in enumerate(items, 1):
+        print(f"{n}. {it['kind']} · {it['file']} · saves {it['words']} words")
+        for number, text in it["lines"]:
+            print(f"   - {it['file']}:{number}  {text}")
+        print(f"   why: {it['reason']}")
+    saved = sum(it["words"] for it in items if it["file"] in always)
+    print(f"\n{saved} always-loaded words saved if every item were taken ({context_line()})")
+    print("nothing is changed until you run `bin/hw tidy apply <n> ...`")
+
+
+def tidy_apply(numbers):
+    require_lock()
+    items = read_json(tidy_proposal_file(), None)
+    if not items:
+        die("no proposal: run `bin/hw tidy` first")
+    if not numbers:
+        die(f"name the items to drop: `bin/hw {TIDY_USAGE.split(' | ')[1]}`")
+    for n in numbers:
+        if not n.isdigit() or not 1 <= int(n) <= len(items):
+            die(f"no item {n}: the proposal has items 1-{len(items)}")
+    chosen = [(int(n), items[int(n) - 1]) for n in dict.fromkeys(numbers)]
+    lines = {}  # each file's lines to drop, every item checked before any file is written
+    for n, it in chosen:
+        path = PROFILE_DIR / it["file"]
+        if not path.is_file() or hwtidy.drop(path.read_text(), it["lines"]) is None:
+            die(f"item {n} ({it['file']}) changed since the proposal: run `bin/hw tidy` again")
+        lines.setdefault(path, []).extend(it["lines"])
+    for path, dropped in lines.items():
+        path.write_text(hwtidy.drop(path.read_text(), dropped))
+    tidy_proposal_file().unlink()
+    print(f"dropped item{'s' if len(chosen) > 1 else ''} {', '.join(str(n) for n, _ in chosen)}")
+    print(context_line())
 
 
 def cmd_paths(args):
@@ -4119,6 +4191,10 @@ def cmd_help(args):
                                      session through its server for each event and keeps the receipt
   doctor [--quiet]                   check the always-loaded context budget (2500 words; context_budget_words in
                                      config/settings.json); exits 1 when over. The pre-commit hook runs it
+  tidy | tidy apply <n> ...          numbered proposals to drop duplicate lines, always-loaded lines citing a
+                                     Herdwright file or test and stale "as of" facts from profile.md, lessons.md
+                                     and knowledge/; changes nothing. apply: drops only the items named,
+                                     refused if a file changed since the proposal
   status [--full | --brief]          one line per open task and the open questions' first lines; --full: every
                                      session, plan and event (as STATUS.md, which the lock holder regenerates);
                                      --brief: only what needs attention
@@ -4150,7 +4226,7 @@ Session states: """ + ", ".join(SESSION_STATES))
 
 COMMANDS = {"task": cmd_task, "log": cmd_log, "q": cmd_q, "spawn": cmd_spawn, "session": cmd_session, "queue": cmd_queue,
             "prompt": cmd_prompt, "relay": cmd_relay, "relay-post": cmd_relay_post, "plan": cmd_plan, "gate": cmd_gate, "merge": cmd_merge, "close": cmd_close, "adopt": cmd_adopt, "watch": cmd_watch, "status": cmd_status,
-            "brief": cmd_brief, "landed": cmd_landed, "doctor": cmd_doctor, "ack": cmd_ack, "hook": cmd_hook, "paths": cmd_paths, "start": cmd_start, "coordinator": cmd_coordinator, "runtime": cmd_runtime, "configure": cmd_configure, "name": cmd_name, "lock": cmd_lock, "help": cmd_help}
+            "brief": cmd_brief, "landed": cmd_landed, "doctor": cmd_doctor, "tidy": cmd_tidy, "ack": cmd_ack, "hook": cmd_hook, "paths": cmd_paths, "start": cmd_start, "coordinator": cmd_coordinator, "runtime": cmd_runtime, "configure": cmd_configure, "name": cmd_name, "lock": cmd_lock, "help": cmd_help}
 
 def main(argv):
     if not argv or argv[0] not in COMMANDS:

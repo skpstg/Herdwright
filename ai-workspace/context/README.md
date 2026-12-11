@@ -14,7 +14,7 @@ Everything the coordinator does by rule is a script in `bin/`; the model is used
 ## Codemap
 | Module | Path | Purpose | Depends on | Entry point |
 |---|---|---|---|---|
-| hw | `bin/hw` | task DB, spawn, watch, relay, close, plan check, token figures and cap | hw-history, hwconductor, hwdeny, hwemployee, hwgates, hwlib, hwpr | `bin/hw help` |
+| hw | `bin/hw` | task DB, spawn, watch, relay, close, plan check, token figures and cap | hw-history, hwconductor, hwdeny, hwemployee, hwgates, hwlib, hwpr, hwtidy | `bin/hw help` |
 | hw-history | `bin/hw-history` | the one transcript reader: an incremental index of each session's tokens, tools and commands, the coordinator's use; `insights`: where one task's tokens went, read on demand; `bin/hw` loads it as a module (`load_sibling`) | hwlib | `hw-history --help` |
 | hw-employee | `bin/hw-employee`, `bin/lib/hwemployee.py` | a hat session's skills and `finish` | hwlib | `hw-employee --help` |
 | hw-deny | `bin/hw-deny`, `bin/lib/hwdeny.py` | a hat's deny policy as a PreToolUse hook or OpenCode plugin | hwgates, hwlib, hwshell | hook |
@@ -22,6 +22,7 @@ Everything the coordinator does by rule is a script in `bin/`; the model is used
 | hw-plan | `bin/hw-plan` | plan check, tick and progress | hwlib | `hw-plan --help` |
 | gates | `bin/lib/hwgates.py` | written rules turned into refusals (assignment, merge gate) | hwemployee, hwlib | library |
 | conductor | `bin/lib/hwconductor.py` | moves a task from plan to build to review/QA | hwlib | library |
+| tidy | `bin/lib/hwtidy.py` | finds the profile lines `bin/hw tidy` proposes to drop (duplicate, enforced, stale) and drops accepted ones from text | none | library |
 | shared | `bin/lib/hwlib.py` | paths, git, plans, answers, AI-DLC detection | none | library |
 | shell grammar | `bin/lib/hwshell.py` | reads a command line for the guards | none | library |
 | hats | `templates/hats/<hat>/` | charter `hat.md`, `capabilities.json` (skills, deny, subagents), skills | | |

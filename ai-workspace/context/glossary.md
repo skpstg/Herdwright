@@ -13,6 +13,7 @@
 | token figure | a session's, step's or task's tokens: input, output, cache-write, cache-read kept apart, then the total | `fmt_usage`, `TOKEN_PARTS`, `session_tokens`, `task_tokens` | `bin/hw`, `bin/hw-history` (the one transcript reader and its index) |
 | token cap | tokens (all four kinds) a task may use before the watcher stops it and asks the user; per task, off until set, liftable for one or every task | `tasks.token_cap`, `token_caps` (settings), `token_cap_check`, `token_cap_hold` | `bin/hw` |
 | coordinator use | the coordinator session's own tokens, reported apart from every task | `coordinators.json`, `C<n>` index entries, `coordinator_tokens`, `coordinator_line` | `bin/hw-history`, `bin/hw: record_coordinator` |
+| tidy proposal | the numbered items `bin/hw tidy` prints (duplicate, enforced, stale), kept until `tidy apply` uses them once; a stale item is rewritten by hand, never applied | `hwtidy.proposals`, `.cache/tidy.json`, `tidy_apply` | `bin/lib/hwtidy.py`, `bin/hw: cmd_tidy` |
 | start | a session's first API call: the context it starts from, in tokens (input + cache write + cache read) | `token_rows` (`starts`) | `bin/hw-history: insights` |
 | re-read | a file read again within one transcript (by Read, or cat/head/tail/sed with a plain path word; not a redirection target or `sed -i`), in characters | `shell_read_paths`, `character_rows` (`re-reads`) | `bin/hw-history: insights` |
 | long output | a shell result over `LONG_OUTPUT_CHARS` (10,000) characters | `LONG_OUTPUT_CHARS`, `character_rows` | `bin/hw-history: insights` |
