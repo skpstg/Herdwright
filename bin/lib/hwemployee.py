@@ -109,7 +109,7 @@ def skill_path(name, hat=None, worktree=None):
 
 def skill_names(hat=None, worktree=None):
     if worktree and hat in AIDLC_HAT_SKILLS and hwlib.aidlc_skills(worktree):
-        return sorted(AIDLC_HAT_SKILLS[hat])
+        return sorted(hat_skills(hat, worktree))
     names = {p.parent.name for p in SHARED_SKILLS.glob("*/SKILL.md")}
     for h in [hat] if hat else hat_names():
         names |= {p.parent.name for p in (HATS / h / "skills").glob("*/SKILL.md")}

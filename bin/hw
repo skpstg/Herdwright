@@ -1424,15 +1424,21 @@ def cmd_brief(args):
     if out.exists() and "force" not in args:
         die(f"{out} exists; pass `force` to overwrite it")
     worktree = expand(p["path"]) if p.get("worktrees") is False else worktree_path(kv["repo"], kv["branch"])
+    repo_now = worktree if worktree.exists() else expand(p["path"])  # what spawn reads AI-DLC from
+    aidlc = "hat" not in kv and hwlib.aidlc_skills(repo_now) is not None  # an analyst writes no code: its plan stays in the profile
+    plan_file = (f"ai-workspace/changes/{slugify(kv['branch'].split('/')[-1], 60)}/plan.md" if aidlc
+                 else PROFILE_DIR / "briefs" / f"T{tid}-{kv['repo']}-plan.md")
     values = {"TASK": tid, "TICKET_ID": t["ticket"] or "no ticket", "TITLE": t["title"], "REPO": kv["repo"],
               "ROLE": p.get("role", "-"), "WORKTREE": worktree, "BRANCH": kv["branch"], "BASE": kv["base"],
               "TICKET_LINE": f"{t['ticket']} — read it for full details; ask Herdwright if you can't reach it" if t["ticket"] else "none",
-              "QA_ENV": knowledge_qa_notes(kv["repo"]), "PLAN_FILE": PROFILE_DIR / "briefs" / f"T{tid}-{kv['repo']}-plan.md",
+              "QA_ENV": knowledge_qa_notes(kv["repo"]), "PLAN_FILE": plan_file,
               "REPORT_FILE": PROFILE_DIR / "briefs" / f"T{tid}-{kv['repo']}-report.md",
               "EVIDENCE_DIR": PROFILE_DIR / ".cache" / "evidence" / f"T{tid}"}
     text = (HW_HOME / "templates" / ("brief-analyst.md" if "hat" in kv else "brief.md")).read_text()
     for k, v in values.items():
         text = text.replace("{{" + k + "}}", str(v))
+    drop, keep = ("herdwright", "aidlc") if aidlc else ("aidlc", "herdwright")  # the Plan section's one shape that applies
+    text = re.sub(rf"<!-- {drop} -->\n.*?<!-- /{drop} -->\n|<!-- /?{keep} -->\n", "", text, flags=re.S)
     if t["description"]:
         text = text.replace("<FILL: what the user wants, in their words where possible>",
                             f"{t['description']}\n<FILL: anything the task description above leaves out, or \"nothing\">")

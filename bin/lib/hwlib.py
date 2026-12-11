@@ -193,7 +193,7 @@ def answer_line(q, answer=None):
 # AI-DLC: a repository runs on the five lifecycle skills wherever all five are installed, at user level or in the
 # repository; its hats then follow them in place of Herdwright's overlapping skills (hwemployee.AIDLC_HAT_SKILLS).
 AIDLC_SKILLS = ("plan-change", "implement-change", "review-change", "verify-change", "maintain-context")
-USER_SKILLS = Path.home() / ".claude" / "skills"
+USER_SKILLS = Path.home() / ".claude" / "skills"  # OpenCode reads Claude Code's user-level skills too, so one folder serves both runtimes
 REPO_SKILL_FOLDERS = (".claude/skills", ".opencode/skills", ".agents/skills")
 AIDLC_CONTEXT = "ai-workspace/context"  # the repository's context, which an AI-DLC plan session may write with its plan
 

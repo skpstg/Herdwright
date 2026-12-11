@@ -20,6 +20,7 @@
 - Environment / how to log in: {{QA_ENV}}
 
 ## Plan
+<!-- herdwright -->
 - The plan file is `{{PLAN_FILE}}`. A plan session writes it and a build follows it; the build of a small task
   writes it itself before any other work. It lists the existing behaviour to protect with the test that pins each,
   one new test per requirement that must fail first, then a checklist
@@ -28,11 +29,15 @@
   merge / push / raise-PR steps may stay open when you hand over to review and QA (start their title with the
   action, or put `[after-review]` in it). End the plan with the fixed line
   `- [ ] Run hw-employee finish and report (HW:DONE)`: `hw-employee finish` ticks exactly that line itself.
+<!-- /herdwright -->
+<!-- aidlc -->
+- The plan file is `{{PLAN_FILE}}`, the change folder's plan in the worktree: this repository is AI-DLC (all five
+  lifecycle skills installed). A plan session writes it with the `plan-change` skill, in that skill's shape, and a
+  build follows it with `implement-change`; the build of a small task writes it itself before any other work. Steps
+  already finished by an earlier session stay `- [x]` and are not done again.
+<!-- /aidlc -->
 - Follow it. Tick each step as soon as it's done, with where its evidence is (`hw-plan tick`). Change the plan only for a concrete reason, and
   record the reason in the file. Herdwright tracks progress from this file.
-- In an AI-DLC repository (all five lifecycle skills installed) the plan file is the change folder's plan in the
-  worktree, `ai-workspace/changes/<change>/plan.md`, in the shape its own `plan-change` skill gives; `bin/hw spawn`
-  refuses a plan session pointed anywhere else, and a profile plan file in any other repository.
 
 ## Definition of done
 - <FILL: acceptance criteria>

@@ -166,6 +166,41 @@ class PlanPlaceTests(AidlcCase):
             self.brief.write_text(assign.BRIEF.replace("- one", f"- `{CHANGE_PLAN}`"))
             self.refused("plan", "this repository is not AI-DLC: the plan belongs in the profile")
 
+    def scaffold(self):
+        """The brief `bin/hw brief` writes for this task, its <FILL: …> parts filled; spawn then reads it."""
+        self.z.cmd_brief(["20", "repo=api", "base=main", f"branch={self.branch}", "force"])
+        self.brief = self.profile / "briefs" / "T20-api.md"
+        self.brief.write_text(self.z.FILL.sub("filled", self.brief.read_text()))
+        return self.brief.read_text().split("## Plan")[1].split("\n## ")[0]
+
+    def test_a_scaffolded_brief_names_a_plan_spawn_accepts(self):
+        install(self.user_skills)
+        self.assertIn("`ai-workspace/changes/abc-20-guard/plan.md`", self.scaffold())
+        self.assertEqual(self.session(self.spawn("plan"))["plan"], str(self.worktree / "ai-workspace/changes/abc-20-guard/plan.md"))
+        with patch.object(hwlib, "USER_SKILLS", self.root / "nowhere"):
+            self.assertIn(f"`{self.profile / 'briefs' / 'T20-api-plan.md'}`", self.scaffold())
+            self.conn.execute("UPDATE sessions SET status='finished'")
+            self.conn.commit()
+            self.assertEqual(self.session(self.spawn("plan"))["plan"], str(self.profile / "briefs" / "T20-api-plan.md"))
+
+    def test_an_analysts_brief_keeps_its_plan_in_the_profile(self):
+        install(self.user_skills)
+        self.z.cmd_brief(["20", "repo=api", "base=main", f"branch={self.branch}", "hat=analyst"])
+        self.assertIn(f"`{self.profile / 'briefs' / 'T20-api-plan.md'}`", (self.profile / "briefs" / "T20-api.md").read_text())
+
+    def test_a_scaffolded_brief_gives_one_plan_shape(self):
+        finish_line = "`- [ ] Run hw-employee finish and report (HW:DONE)`"
+        install(self.user_skills)
+        plan = self.scaffold()
+        self.assertIn("plan-change", plan)
+        self.assertNotIn(finish_line, plan)
+        self.assertNotIn("<!--", plan)
+        with patch.object(hwlib, "USER_SKILLS", self.root / "nowhere"):
+            plan = self.scaffold()
+        self.assertIn(finish_line, plan)
+        self.assertNotIn("ai-workspace/changes", plan)
+        self.assertNotIn("<!--", plan)
+
 
 class PlanShapeTests(unittest.TestCase):
     def test_plan_check_accepts_an_aidlc_plan(self):
