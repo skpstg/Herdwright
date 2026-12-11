@@ -6,29 +6,36 @@ import unittest
 import _load  # noqa: F401  (puts bin/lib on sys.path)
 
 import hwconductor
+import hwlib
 from test_hw_assign import AssignCase
 
 CLEAN = (0, "ok")
 
 
 class Cli:
-    """A fake `bin/hw` runner: records every command, answers from `replies` (command word -> (rc, output)).
-    Like the real child it is another connection to the DB (it waits 0.1 s for a lock, the real one 10 s), and a
-    successful `close` closes the session."""
+    """A fake `bin/hw` runner: records every command, answers from `replies` (command word -> (rc, output), or a list of
+    them answered in turn). Like the real child it is another connection to the DB (it waits 0.1 s for a lock, the real
+    one 10 s): a successful `close` closes the session and a `spawn` that got as far as starting one logs its spawn event
+    (a failed start too: rc 1 with output starting "FAILED")."""
 
     def __init__(self, db, **replies):
         self.db, self.calls, self.replies = db, [], replies
 
     def __call__(self, args):
         self.calls.append(args)
-        rc, out = self.replies.get(args[0], CLEAN)
-        if rc:
+        reply = self.replies.get(args[0], CLEAN)
+        rc, out = reply.pop(0) if isinstance(reply, list) else reply
+        if rc and not out.startswith("FAILED"):
             return rc, out
         try:
             child = sqlite3.connect(self.db, timeout=0.1)
             with child:
                 if args[0] == "close":
                     child.execute("UPDATE sessions SET status='closed' WHERE id=?", (int(args[1][1:]),))
+                if args[0] == "spawn":
+                    hat = next(a[4:] for a in args if a.startswith("hat="))
+                    child.execute("INSERT INTO events(task_id, ts, kind, text) VALUES (?,'x','spawn',?)",
+                                  (int(args[1]), f"S99 x; wearing {hat}" + ("; FAILED to start: pane not ready" if rc else "")))
             child.close()
         except sqlite3.OperationalError as e:
             return 1, str(e)
@@ -111,9 +118,18 @@ class FinishedSessionTests(ConductorCase):
 
 
 class FreedSlotTests(ConductorCase):
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("INSERT INTO tasks(id,title,worktype,status,created_at,updated_at) VALUES (21,'Other','story','active','x','x')")
+        self.conn.commit()
+
+    def args(self, tid, hat):
+        return [str(tid), "repo=api", "base=main", f"branch={self.branch}", f"brief={self.brief}", f"hat={hat}"]
+
     def waits(self, tid, hat):
         """What `require_capacity` records when it refuses a spawn for lack of a slot."""
-        self.conn.execute("INSERT INTO events(task_id, ts, kind, text) VALUES (?,'x','queued',?)", (tid, f"{hat} waits for a slot"))
+        self.conn.execute("INSERT INTO events(task_id, ts, kind, text) VALUES (?,'x','queued',?)",
+                          (tid, hwconductor.queue_text(hat, self.args(tid, hat))))
         self.conn.commit()
 
     def closable(self, hat="build"):
@@ -122,32 +138,105 @@ class FreedSlotTests(ConductorCase):
         self.ran_finish(sid)
         return sid
 
-    def test_a_close_while_a_spawn_waits_for_a_slot_wakes_once_naming_what_waits(self):
-        self.conn.execute("INSERT INTO tasks(id,title,worktype,status,created_at,updated_at) VALUES (21,'Other','story','active','x','x')")
-        self.waits(20, "qa")
-        self.waits(20, "review")
+    def spawns(self, cli):
+        return [c for c in cli.calls if c[0] == "spawn"]
+
+    def test_the_queued_event_keeps_the_spawn_arguments_brief_and_branch(self):
+        text = hwconductor.queue_text("qa", self.args(20, "qa"))
+        self.assertTrue(text.startswith("qa waits for a slot; queued as: spawn 20 repo=api base=main "))
+        self.assertEqual(hwconductor.queued_spawn(text), (self.args(20, "qa"), None))
+
+    def test_the_oldest_waiting_spawn_starts_with_its_queued_arguments(self):
         self.waits(21, "qa")
-        self.waits(21, "qa")  # refused twice: named once
-        sid = self.closable("review")  # a review spawn of T20 ends its review wait only
-        self.waits(20, "review")  # refused again later: waits again
-        wake = self.tick(self.cli())
-        self.assertEqual(wake, [f"S{sid} closed: a slot is free; waiting for one: T20 qa waits for a slot; "
-                                "T20 review waits for a slot; T21 qa waits for a slot (spawn again; nothing is started on its own)"])
-        self.assertEqual(self.tick(self.cli()), [])  # nothing closed this time: no new wake
+        self.waits(20, "review")
+        sid = self.closable("build")
+        cli = self.cli(spawn=[(0, "ok"), (75, "hw: queued")])
+        wake = self.tick(cli)
+        self.assertEqual(self.spawns(cli), [["spawn", *self.args(21, "qa")], ["spawn", *self.args(20, "review")]])
+        self.assertEqual(len(wake), 1)
+        self.assertIn(f"S{sid} closed: a slot is free; started T21 qa (bin/hw spawn {' '.join(self.args(21, 'qa'))})", wake[0])
+        self.assertIn("still waiting for a slot: T20 review", wake[0])
+        self.assertEqual(self.tick(self.cli()), [])  # nothing closed this time: nothing tried
+
+    def test_waiting_spawns_start_oldest_first_until_no_slot_is_left(self):
+        self.waits(20, "qa")
+        self.waits(21, "qa")
+        self.waits(20, "review")
+        self.closable("build")
+        cli = self.cli(spawn=[(0, "ok"), (0, "ok"), (75, "hw: queued")])
+        self.tick(cli)
+        self.assertEqual([c[1] + c[-1] for c in self.spawns(cli)], ["20hat=qa", "21hat=qa", "20hat=review"])
+        self.assertEqual([(r[0], r[1]) for r in hwconductor.waiting_for_slot(self.conn)], [(20, "review")])  # still waits
+
+    def test_a_refused_spawn_is_reported_once_and_the_next_one_is_tried(self):
+        self.waits(20, "qa")
+        self.waits(21, "qa")
+        self.closable("build")
+        cli = self.cli(spawn=[(1, "hw: refused: T20 has no approved plan yet"), (0, "ok")])
+        wake = self.tick(cli)
+        self.assertEqual(len(self.spawns(cli)), 2)
+        self.assertIn("T20 qa not started: hw: refused: T20 has no approved plan yet", wake[0])
+        self.assertIn("started T21 qa", wake[0])
+        self.assertEqual(hwconductor.waiting_for_slot(self.conn), [])  # never tried again
+        self.closable("review")
+        cli = self.cli()
+        self.assertEqual(self.tick(cli), [])
+        self.assertEqual(self.spawns(cli), [])
+
+    def test_a_changed_brief_or_branch_is_not_started(self):
+        self.waits(20, "qa")
+        self.waits(21, "review")
+        self.brief.write_text(self.brief.read_text() + "- one more\n")  # both used this brief
+        self.waits(20, "review")  # queued after the change: its brief is as asked for
+        self.closable("build")
+        hwlib.git(self.worktree, "commit", "-q", "--no-verify", "--allow-empty", "-m", "more")  # the branch moved after T20 review queued
+        cli = self.cli()
+        wake = self.tick(cli)
+        self.assertEqual(self.spawns(cli), [])
+        self.assertIn("T20 qa not started: its brief changed since it was queued", wake[0])
+        self.assertIn("T21 review not started: its brief changed since it was queued", wake[0])
+        self.assertIn(f"T20 review not started: its branch {self.branch} changed since it was queued", wake[0])
+
+    def test_a_spawn_queued_without_its_arguments_is_not_started(self):
+        self.conn.execute("INSERT INTO events(task_id, ts, kind, text) VALUES (20,'x','queued','qa waits for a slot')")
+        self.conn.commit()
+        self.closable("build")
+        cli = self.cli()
+        wake = self.tick(cli)
+        self.assertEqual(self.spawns(cli), [])
+        self.assertIn("T20 qa not started: it was queued without its spawn arguments; spawn it again by hand", wake[0])
+
+    def test_a_spawn_that_fails_to_start_is_reported_once(self):
+        self.waits(20, "qa")
+        self.closable("build")
+        cli = self.cli(spawn=(1, "FAILED to start: pane not ready"))
+        wake = self.tick(cli)
+        self.assertIn("T20 qa not started: FAILED to start: pane not ready", wake[0])
+        self.closable("review")
+        cli = self.cli(spawn=(1, "FAILED to start: pane not ready"))
+        self.assertEqual(self.tick(cli), [])
+        self.assertEqual(self.spawns(cli), [])
 
     def test_a_spawn_of_one_hat_leaves_the_other_hats_of_its_task_waiting(self):
         self.waits(20, "qa")
         self.waits(20, "review")
-        sid = self.closable("review")
-        self.assertEqual(self.tick(self.cli()), [f"S{sid} closed: a slot is free; waiting for one: T20 qa waits for a slot "
-                                                 "(spawn again; nothing is started on its own)"])
+        self.closable("review")
+        self.assertEqual([(r[0], r[1]) for r in hwconductor.waiting_for_slot(self.conn)], [(20, "qa")])
+
+    def test_a_retry_refused_again_waits_again_from_its_first_place(self):
+        self.waits(20, "qa")
+        self.waits(21, "qa")
+        self.waits(20, "qa")  # refused twice: named once, in its first place
+        self.assertEqual([(r[0], r[1]) for r in hwconductor.waiting_for_slot(self.conn)], [(20, "qa"), (21, "qa")])
 
     def test_a_close_with_nothing_waiting_wakes_nobody(self):
         self.waits(20, "build")  # spawned since (the session below): no longer waiting
         self.conn.execute("INSERT INTO tasks(id,title,worktype,status,created_at,updated_at) VALUES (22,'Gone','story','done','x','x')")
         self.waits(22, "qa")  # its task is done: not waiting
         self.closable()
-        self.assertEqual(self.tick(self.cli()), [])
+        cli = self.cli()
+        self.assertEqual(self.tick(cli), [])
+        self.assertEqual(self.spawns(cli), [])
 
 
 if __name__ == "__main__":

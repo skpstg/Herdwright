@@ -254,8 +254,11 @@ Herdwright ships no model, no effort and no variant, and never picks one for you
   <!-- test: test_hw_configure.py::OnClaudeCode.test_each_step_runs_on_its_own_model_and_effort_and_what_it_lacks_is_what_holds_for_every_session; test_hw_configure.py::OnOpenCode.test_each_step_runs_on_its_own_model_and_variant_and_what_it_lacks_is_what_holds_for_every_session; test_hw_configure.py::OnClaudeCode.test_a_step_with_nothing_set_anywhere_starts_without_model_or_effort; test_hw_configure.py::OnClaudeCode.test_clearing_a_steps_choice_goes_back_to_what_holds_for_every_session; test_hw_repo_instructions.py::ToolInsideItselfTests.test_the_manual_and_the_skills_run_a_task_in_four_steps_and_say_when_it_is_small -->
 - **Sessions at once.** The limit counts Herdwright's own sessions of your runtime: the coordinator and the workers it
   started that are still running. Your own sessions in herdr are not counted. A worker beyond the limit is not
-  started and its task stays queued. The template sets 3 for Claude Code. Not set: no limit.
-  <!-- test: test_hw.py::HwTests.test_max_running_counts_only_herdwrights_own_sessions_and_queues_the_rest; test_hw_configure.py::TemplateTests.test_the_template_ships_no_model_effort_or_variant -->
+  started and its task stays queued, with the spawn's arguments. When the watcher closes a finished session, it starts
+  the queued spawns itself, oldest first, as many as there are free slots, each exactly as it was asked for and through
+  every check a spawn passes. One whose brief or branch changed since, or that a check now refuses, is not started: the
+  coordinator is told why, once. The template sets 3 for Claude Code. Not set: no limit.
+  <!-- test: test_hw.py::HwTests.test_max_running_counts_only_herdwrights_own_sessions_and_queues_the_rest; test_hw_configure.py::TemplateTests.test_the_template_ships_no_model_effort_or_variant; test_hw_conductor.py::FreedSlotTests.test_waiting_spawns_start_oldest_first_until_no_slot_is_left; test_hw_conductor.py::FreedSlotTests.test_a_changed_brief_or_branch_is_not_started; test_hw_conductor.py::FreedSlotTests.test_a_refused_spawn_is_reported_once_and_the_next_one_is_tried -->
 - `bin/hw start` shows what workers run on at the start of every session, each step's own choice included, and
   whether plan approval is on.
   <!-- test: test_hw_configure.py::StartSaysWhatWorkersRunOn.test_start_names_the_choices_and_a_new_limit_shows_on_the_next_start; test_hw_configure.py::StartSaysWhatWorkersRunOn.test_start_names_each_steps_own_choice_and_plan_approval_when_it_is_on -->

@@ -1297,6 +1297,10 @@ class HwTests(unittest.TestCase):
             # recorded, so the watcher can say a slot is free when a session closes (hwconductor.waiting_for_slot)
             self.assertEqual([tuple(r) for r in conn.execute("SELECT task_id, kind, text FROM events WHERE kind='queued'")],
                              [(7, "queued", "qa waits for a slot")])
+            with self.assertRaises(SystemExit):  # with the spawn's arguments: kept, so the conductor can start it itself
+                self.z.require_capacity(conn, 7, "claude", "qa", ["7", "repo=api", "hat=qa"])
+            self.assertEqual(conn.execute("SELECT text FROM events WHERE kind='queued' ORDER BY id DESC").fetchone()[0],
+                             self.z.hwconductor.queue_text("qa", ["7", "repo=api", "hat=qa"]))
             self.assertIn("hw: queued: 2 of Herdwright's Claude Code sessions are open (the coordinator and its workers; "
                           "your own are not counted", self.output.getvalue())
             self.config({"max_running": 3})
