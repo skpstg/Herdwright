@@ -5,7 +5,8 @@ Rule: where all five lifecycle skills are installed, plan, build, review and qa 
 folder plan in the worktree, and the worker's rules carry the layer.
 Lives in: `bin/lib/hwlib.py: AIDLC_SKILLS, USER_SKILLS, aidlc_skills` — detection; `bin/lib/hwemployee.py:
 AIDLC_HAT_SKILLS, hat_skills, skill_path, skill_names` — skills per hat; `bin/hw: plan_place_problem,
-session_plan_path, hat_kit` — plan place, `HW_PLAN`, the layer; `bin/lib/hwdeny.py: own_plan` — the plan session's
+session_plan_path, hat_kit` — plan place, `HW_PLAN`, the layer; `bin/hw: cmd_brief` and `templates/brief.md` —
+the plan file and plan shape a new brief names; `bin/lib/hwdeny.py: own_plan` — the plan session's
 writes; `bin/lib/hwlib.py: plan_session_writes` and `bin/lib/hwemployee.py: worktree_unchanged` — its finish;
 `templates/aidlc-layer.md` — the overrides; `tests/_load.py` — tests see no installed skills.
 Find all: `grep -rln "aidlc\|AIDLC\|HW_PLAN\|plan_session_writes\|USER_SKILLS" bin tests/_load.py; ls templates/aidlc-layer.md`
