@@ -177,9 +177,49 @@ def take_answers(conn, sid, stamp):
             if conn.execute("UPDATE questions SET delivered_at=? WHERE id=? AND delivered_at IS NULL", (stamp, r["id"])).rowcount]
 
 
+def task_answers(conn, task_id, sid):
+    """The user's answers to questions that sessions on task `task_id` before session `sid` asked (all of them when
+    `sid` is None: a session not yet recorded), oldest first: rows of (id, session_id, question, answer). Read only:
+    nothing is marked given."""
+    return conn.execute("SELECT id, session_id, question, answer FROM questions WHERE task_id=? AND (? IS NULL OR session_id < ?) "
+                        "AND status='answered' ORDER BY id", (task_id, sid, sid)).fetchall()
+
+
 def answer_line(q, answer=None):
     """How an answer is handed to the worker that asked: its question's id and first line, then the answer verbatim."""
     return f"Answer from the user to your question Q{q['id']} ({q['question'].splitlines()[0][:120]}): {q['answer'] if answer is None else answer}"
+
+
+# AI-DLC: a repository runs on the five lifecycle skills wherever all five are installed, at user level or in the
+# repository; its hats then follow them in place of Herdwright's overlapping skills (hwemployee.AIDLC_HAT_SKILLS).
+AIDLC_SKILLS = ("plan-change", "implement-change", "review-change", "verify-change", "maintain-context")
+USER_SKILLS = Path.home() / ".claude" / "skills"
+REPO_SKILL_FOLDERS = (".claude/skills", ".opencode/skills", ".agents/skills")
+AIDLC_CONTEXT = "ai-workspace/context"  # the repository's context, which an AI-DLC plan session may write with its plan
+
+
+def plan_session_writes(plan, worktree):
+    """What a plan session may leave in its worktree, relative to it: an AI-DLC change folder plan there and the
+    repository's context; nothing for a plan in the profile."""
+    plan, worktree = Path(plan) if plan else None, Path(worktree)
+    if not plan or worktree not in plan.parents:
+        return []
+    return [str(plan.relative_to(worktree)), AIDLC_CONTEXT]
+
+
+def inside_or_holds(path, other):
+    """Whether the relative path `path` is `other`, lies inside it or is a folder that holds it."""
+    a, b = Path(path.rstrip("/")).parts, Path(other).parts
+    return a[:len(b)] == b[:len(a)]
+
+
+def aidlc_skills(worktree):
+    """{skill: its SKILL.md} for the five AI-DLC skills when every one is installed, each from the first of the
+    user-level folder and the repository's skill folders that has it (the user-level copy is the one Claude Code loads),
+    or None: the repository is not AI-DLC and Herdwright's own skills apply."""
+    folders = [USER_SKILLS, *(Path(worktree) / f for f in REPO_SKILL_FOLDERS)] if worktree else [USER_SKILLS]
+    found = {name: next((d / name / "SKILL.md" for d in folders if (d / name / "SKILL.md").is_file()), None) for name in AIDLC_SKILLS}
+    return found if all(found.values()) else None
 
 
 PROFILE_ENTRY = "profile"  # the top-level directory holding a profile inside a Herdwright checkout
@@ -382,6 +422,7 @@ def plan_steps_full(text):
 
 
 DONE_WHEN = re.compile(r"done when", re.I)
+VERIFY = re.compile(r"\bVerify:\s*\S")  # how an AI-DLC plan's step says when it is done
 # "~40 min", "(40 min)", "~2 h", "1.5 hours": the brief asks only for "a rough time", so the "~" is optional. A step's
 # text may name other times ("cache for 24 h"): a "~" estimate wins, else the last one (the estimate ends the line).
 ESTIMATE = re.compile(r"(~\s*)?\b(\d+(?:\.\d+)?)\s*(min|mins|minutes?|m|h|hr|hrs|hours?)\b", re.I)
@@ -396,9 +437,9 @@ def estimate_minutes(text):
     return int(n * 60) if m.group(3).lower().startswith("h") else int(n)
 
 
-def plan_lint(steps):
+def plan_lint(steps, aidlc=False):
     """What is wrong with the structure of a plan's steps (`plan_steps_full`), empty when nothing is: numbered in
-    order and once, a "done when" and a time estimate on each, no catch-all tick."""
+    order and once, a "done when" (an AI-DLC plan's `Verify:` too) and a time estimate on each, no catch-all tick."""
     problems = []
     if not steps:
         return ["no checklist steps found ('- [ ] 1. ...')"]
@@ -412,7 +453,9 @@ def plan_lint(steps):
         seen.add(st["n"])
         if st["n"] != i:
             problems.append(f"step {st['n']}: out of order (expected {i})")
-        if not DONE_WHEN.search(st["full"]) and not fixed_last:
+        if aidlc and not (DONE_WHEN.search(st["full"]) or VERIFY.search(st["full"])) and not fixed_last:
+            problems.append(f"step {st['n']}: no 'Verify:' or 'done when'")
+        elif not aidlc and not DONE_WHEN.search(st["full"]) and not fixed_last:
             problems.append(f"step {st['n']}: no 'Done when'")
         if step_catch_all(st):
             problems.append(f"step {st['n']}: a catch-all tick ('1-5 done'): one checklist line per step, each with its own 'Done when'")
@@ -445,12 +488,45 @@ def is_test_first_plan(text):
     return plan_section(text, PLAN_TEST_SECTIONS[0]) is not None
 
 
+# An AI-DLC plan (the plan-change skill's template) keeps its tests in its stories: each scenario names its `Test:`,
+# and the behaviour to protect is a table of its own; its steps say `Verify:` and carry no finish line.
+AIDLC_STORIES = "User stories and tests"
+SCENARIO = re.compile(r"^[ \t]*Scenario:[ \t]*(.+)$", re.M)
+SCENARIO_TEST = re.compile(r"^[ \t]*Test:[ \t]*\S", re.M)
+
+
+def is_aidlc_plan(text):
+    return plan_section(text, AIDLC_STORIES) is not None and plan_section(text, PLAN_TEST_SECTIONS[1]) is None
+
+
+def plan_scenarios(text):
+    """[(name, its lines)] of the scenarios in an AI-DLC plan's `## User stories and tests`, in order."""
+    part = re.search(rf"^##[ \t]+{AIDLC_STORIES}[ \t]*$(.*?)(?=^##[ \t]|\Z)", text, re.M | re.S | re.I)
+    body = part.group(1) if part else ""
+    found = list(SCENARIO.finditer(body))
+    ends = [m.start() for m in found[1:]] + [len(body)]
+    return [(m.group(1).strip(), re.split(r"^#", body[m.start():end], maxsplit=1, flags=re.M)[0]) for m, end in zip(found, ends)]
+
+
+def aidlc_plan_problems(text):
+    """Why an AI-DLC plan is not one a build can follow (empty: it is): a scenario at least, each naming its test,
+    the behaviour to protect listed, well-formed steps (`plan_lint`) and evidence on each tick."""
+    scenarios, steps = plan_scenarios(text), plan_steps_full(text)
+    problems = section_problems(text, PLAN_TEST_SECTIONS[:1])
+    problems += [] if scenarios else [f"no scenario in '## {AIDLC_STORIES}': one per requirement, each with its 'Test:'"]
+    problems += [f"scenario '{name}' names no 'Test:'" for name, lines in scenarios if not SCENARIO_TEST.search(lines)]
+    return problems + plan_lint(steps, aidlc=True) + unevidenced_ticks(steps)
+
+
 def plan_check_problems(text):
     """Why a plan file is not a test-first plan a build can follow (empty: it is): each test section is there and says
     something ("None: the repository has no tests" says something), its steps are well formed (`plan_lint`), every
     step but the merge/push/raise-PR ones and the finish line names its tests (`Tests: …`, or `Tests: none`), and
     every ticked one says where its evidence is (`Evidence: <test name or commit>`), so a later session does not redo
-    it to find out. The one check of a plan: `hw-plan check`, a plan session's `finish` and `bin/hw plan check`."""
+    it to find out. An AI-DLC plan is held to its own shape (`aidlc_plan_problems`). The one check of a plan:
+    `hw-plan check`, a plan session's `finish` and `bin/hw plan check`."""
+    if is_aidlc_plan(text):
+        return aidlc_plan_problems(text)
     problems = section_problems(text, PLAN_TEST_SECTIONS)
     steps = plan_steps_full(text)
     problems += plan_lint(steps)
@@ -516,10 +592,14 @@ def first_open_step(steps):
     return next((s for s in plan_open(steps)[0] if not is_finish_step(s)), None)
 
 
+CHANGE_FOLDER_PLAN = r"ai-workspace/changes/[^/`\s]+/plan\.md"  # an AI-DLC change's plan, relative to its worktree
+
+
 def brief_plan_file(brief_text):
-    """The plan file a brief tells its worker to write (the first `...-plan.md` in its '## Plan' section), or None."""
+    """The plan file a brief tells its worker to write (the first `...-plan.md`, or AI-DLC change folder plan
+    `ai-workspace/changes/<change>/plan.md`, in its '## Plan' section), or None. The second is relative to the worktree."""
     section = re.search(r"^## Plan\b(.*?)(?=^## |\Z)", brief_text, re.M | re.S)
-    m = re.search(r"`([^`\s]+-plan\.md)`", section.group(1)) if section else None
+    m = re.search(rf"`([^`\s]+-plan\.md|{CHANGE_FOLDER_PLAN})`", section.group(1)) if section else None
     return Path(m.group(1)) if m else None
 
 

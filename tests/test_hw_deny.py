@@ -665,10 +665,25 @@ class DecideTests(unittest.TestCase):
         self.assertIsNone(self.bash("qa", f"git -C {self.evidence} commit -m x"))  # a repo outside the worktree
 
     def test_subagents_follow_the_manifest(self):
-        self.assertIn("no subagents", self.call("build", "Agent", prompt="x"))
+        self.manifests["review"] = {**self.manifests["review"], "subagents": "none"}
         self.assertIn("no subagents", self.call("review", "Task", prompt="x"))
         self.manifests["review"] = {**self.manifests["review"], "subagents": "read-only"}
         self.assertIsNone(self.call("review", "Agent", prompt="x"))
+
+    def test_every_hat_may_start_a_subagent(self):
+        for hat in self.manifests:
+            for tool in ("Agent", "Task", "subagent"):
+                self.assertIsNone(self.call(hat, tool, prompt="x"), (hat, tool))
+            self.assertEqual(self.manifests[hat]["subagents"], "free" if hat == "build" else "read-only", hat)
+
+    def test_a_subagents_edit_is_held_to_its_hats_rules(self):
+        """A subagent's tool calls reach the same hook, in the same session's environment: the hat's rules hold."""
+        for hat in ("plan", "review", "qa", "analyst"):
+            payload = {"tool_name": "Edit", "tool_input": {"file_path": str(self.wt / "src" / "a.py")}, "cwd": str(self.wt),
+                       "agent_id": "a1", "agent_type": "general-purpose"}
+            self.assertIn("denied", hwdeny.decide(payload, self.manifests[hat], self.wt, self.profile), hat)
+            self.assertIn("denied", hwdeny.decide({**payload, "tool_name": "Bash", "tool_input": {"command": "git commit -m x"}},
+                                                  self.manifests[hat], self.wt, self.profile), hat)
 
     def test_opencode_v2_tool_names_and_patch_text_are_checked(self):
         src = str(self.wt / "src" / "a.py")
@@ -684,7 +699,7 @@ class DecideTests(unittest.TestCase):
         self.assertIn("denied", self.call("review", "shell", command="gh pr comment 1"))
         self.assertIn("denied", self.call("review", "shell", command="git commit -m x"))
         self.assertIsNone(self.call("review", "shell", command="git log --oneline"))
-        self.assertIn("no subagents", self.call("build", "subagent", prompt="x"))
+        self.assertIsNone(self.call("build", "subagent", prompt="x"))
 
     def test_opencode_shell_workdir_is_where_relative_targets_resolve(self):
         self.assertIn("denied", self.call("review", "shell", command="rm a.py", workdir="src"))

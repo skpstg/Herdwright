@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hwgates  # noqa: E402
+import hwlib  # noqa: E402
 import hwshell  # noqa: E402
 from hwshell import unresolved  # noqa: E402
 
@@ -64,8 +65,9 @@ def glob_regex(pattern):
     return re.compile(out + r"\Z")
 
 
-# What spawn hands an analyst (profile-relative paths from its brief): `{report}` and `{evidence}` in a pattern
-PATH_PLACEHOLDERS = {"{report}": "HW_REPORT", "{evidence}": "HW_EVIDENCE"}
+# What spawn hands an analyst (profile-relative paths from its brief): `{report}` and `{evidence}` in a pattern; and an
+# AI-DLC plan session its change folder plan, relative to the worktree: `{plan}` (`own_plan`)
+PATH_PLACEHOLDERS = {"{report}": "HW_REPORT", "{evidence}": "HW_EVIDENCE", "{plan}": "HW_PLAN"}
 
 
 def path_matches(p, pattern, worktree, profile):
@@ -356,11 +358,20 @@ def edit_paths(tool_input):
     return [path] if path else []
 
 
+def own_plan(manifest):
+    """The manifest, widened for an AI-DLC plan session (spawn set HW_PLAN): it also writes its change folder plan and
+    the repository's context in the worktree."""
+    if not os.environ.get("HW_PLAN"):
+        return manifest
+    deny = manifest["deny"]
+    return {**manifest, "deny": {**deny, "except": [*deny.get("except", []), "{plan}", f"{hwlib.AIDLC_CONTEXT}/**"]}}
+
+
 def decide(payload, manifest, worktree, profile):
     """Reason to deny this tool call for a session wearing the hat `manifest` describes, or None to allow it.
     An internal error denies: a guard that cannot decide must not wave the call through."""
     try:
-        return _decide(payload, manifest, worktree, profile)
+        return _decide(payload, own_plan(manifest), worktree, profile)
     except Exception as e:
         return f"the call could not be checked ({type(e).__name__}: {e}), so it is denied"
 

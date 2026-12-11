@@ -75,8 +75,31 @@ def load_manifest(hat):
     return json.loads(path.read_text())
 
 
-def skill_path(name, hat=None):
-    """The SKILL.md for a skill: the hat's (any hat when none is given), then the ones every hat shares."""
+# What each hat follows in an AI-DLC repository (hwlib.aidlc_skills): the lifecycle skill in place of Herdwright's
+# overlapping ones, then Herdwright's own that nothing replaces. A hat missing here (the analyst) keeps its manifest.
+AIDLC_HAT_SKILLS = {
+    "plan": ["plan-change", "maintain-context", "finish"],
+    "build": ["implement-change", "maintain-context", "raise-pr", "finish"],
+    "review": ["review-change", "finish"],
+    "qa": ["verify-change", "bug-report", "completion-evidence", "finish"],
+}
+
+
+def hat_skills(hat, worktree=None):
+    """The skills a session of `hat` in `worktree` follows, in the order its first prompt names them."""
+    if hat in AIDLC_HAT_SKILLS and hwlib.aidlc_skills(worktree):
+        return AIDLC_HAT_SKILLS[hat]
+    return load_manifest(hat)["skills"]
+
+
+def skill_path(name, hat=None, worktree=None):
+    """The SKILL.md for a skill. In an AI-DLC worktree a hat finds only the skills it follows there (`hat_skills`),
+    a lifecycle one where it is installed. Otherwise: the hat's (any hat when none is given), then the ones every hat shares."""
+    found = hwlib.aidlc_skills(worktree) if worktree and hat in AIDLC_HAT_SKILLS else None
+    if found and name not in AIDLC_HAT_SKILLS[hat]:
+        return None
+    if found and name in found:
+        return found[name]
     candidates = []
     for h in [hat] if hat else hat_names():
         candidates.append(HATS / h / "skills" / name / "SKILL.md")
@@ -84,7 +107,9 @@ def skill_path(name, hat=None):
     return next((p for p in candidates if p.exists()), None)
 
 
-def skill_names(hat=None):
+def skill_names(hat=None, worktree=None):
+    if worktree and hat in AIDLC_HAT_SKILLS and hwlib.aidlc_skills(worktree):
+        return sorted(AIDLC_HAT_SKILLS[hat])
     names = {p.parent.name for p in SHARED_SKILLS.glob("*/SKILL.md")}
     for h in [hat] if hat else hat_names():
         names |= {p.parent.name for p in (HATS / h / "skills").glob("*/SKILL.md")}
@@ -170,9 +195,16 @@ def stop_problem(session=None):
             "and records a verdict), then print your HW:DONE block")
 
 
-def answers(session, today=None):
+def answers(session, today=None, task=False):
     """The lines `hw-employee answers` prints for session `session`: each answer the user gave to one of its questions
-    that it has not been given yet. They count as given from here on: the watcher does not prompt them as well."""
+    that it has not been given yet. They count as given from here on: the watcher does not prompt them as well.
+    With `task`, instead the answers to the questions earlier sessions on its task asked, marking nothing read."""
+    if task:
+        with database() as conn:
+            s = conn.execute("SELECT task_id FROM sessions WHERE id=?", (session_number(session),)).fetchone()
+            rows = hwlib.task_answers(conn, s["task_id"], session_number(session)) if s else []
+        return [f"Answer from the user to Q{q['id']}, asked by S{q['session_id']} on this task "
+                f"({q['question'].splitlines()[0][:120]}): {q['answer']}" for q in rows] or ["no answers to earlier sessions on this task"]
     with database() as conn:
         taken = hwlib.take_answers(conn, session, today or datetime.now().strftime("%Y-%m-%d %H:%M"))
     return [hwlib.answer_line(q) for q in taken] or ["no new answers"]
@@ -297,16 +329,18 @@ def target_session(conn, session=None, as_hw=False, env=None):
     return caller
 
 
-def session_leftovers(worktree, scratch, start, since):
+def session_leftovers(worktree, scratch, start, since, own=()):
     """What appeared untracked in the worktree since the session started (a tool's output folder, say): the untracked
     paths written since `since` (a timestamp), when removing them alone returns the worktree to `start` (a plan session's `core_start`), else
     nothing. The time only picks them; the state proves it: a path that lay there at the start is part of `start`, so
-    removing it never restores it, and a tracked file is never one of them."""
+    removing it never restores it, and a tracked file is never one of them. What the session may write, `own`
+    (hwlib.plan_session_writes), and a folder holding it are never removed."""
     left_out = hwlib.left_out_entries(worktree, scratch)
+    mine = lambda path: any(hwlib.inside_or_holds(path, o) for o in own)
     new = [path for code, path in hwlib.uncommitted(worktree)
            if code == "??" and not hwlib.is_cache_leftover(code, path) and Path(path).parts[0] not in left_out
-           and os.lstat(Path(worktree) / path).st_mtime >= since]
-    return new if new and hwlib.worktree_state(worktree, scratch, without=new) == start else []
+           and not mine(path) and os.lstat(Path(worktree) / path).st_mtime >= since]
+    return new if new and hwlib.worktree_state(worktree, scratch, without=[*new, *own]) == start else []
 
 
 def remove_paths(worktree, paths):
@@ -410,7 +444,7 @@ def finish(session, *, verdict=None, draft=None, today=None, remove_untracked=Fa
 
 # Hats that leave the worktree as they found it, uncommitted and untracked files too: `finish` holds them to the
 # state spawn recorded (sessions.core_start, hwlib.worktree_state)
-UNCHANGED_WORKTREE = {hwlib.PLAN_HAT: "a plan session writes the plan file only",
+UNCHANGED_WORKTREE = {hwlib.PLAN_HAT: "a plan session writes the plan file only (in an AI-DLC repository, with the repository's context)",
                       hwlib.ANALYST_HAT: "an analyst writes its plan, report and evidence only"}
 
 
@@ -420,7 +454,8 @@ def worktree_unchanged(conn, s, remove_untracked=False):
     `finish` to remove once nothing else refuses, instead of refusing."""
     hat, worktree = s["hat"], s["worktree"]
     scratch = hwlib.session_scratch(conn, worktree)
-    state = hwlib.worktree_state(worktree, scratch)
+    own = hwlib.plan_session_writes(s["plan"], worktree) if hat == hwlib.PLAN_HAT else []
+    state = hwlib.worktree_state(worktree, scratch, without=own)
     who = UNCHANGED_WORKTREE[hat].split(" writes")[0]  # "a plan session", "an analyst"
     if state is None:
         raise FinishRefused(f"could not read the state of {worktree} (git failed there): {who} finishes "
@@ -429,7 +464,7 @@ def worktree_unchanged(conn, s, remove_untracked=False):
         return []
     if remove_untracked:
         started = datetime.strptime(s["created_at"], "%Y-%m-%d %H:%M").timestamp()
-        if removed := session_leftovers(worktree, scratch, s["core_start"], started):
+        if removed := session_leftovers(worktree, scratch, s["core_start"], started, own):
             return removed
     uncommitted = hwlib.changes(worktree, hwlib.left_out_entries(worktree, scratch))
     raise FinishRefused(f"the code of {worktree} changed during this {hat} session: "

@@ -1192,7 +1192,7 @@ def claude_launch(agent, model, effort, kit):
             "--settings", str(kit["claude_settings"])]
 
 
-def hat_kit(hat, sid, agent, worktree, runtime="claude", scratch=None, analyst_paths=None):
+def hat_kit(hat, sid, agent, worktree, runtime="claude", scratch=None, analyst_paths=None, plan=None):
     """What a hat session starts with, written under profile/.cache/hats/: the rules (worker rules and the hat's
     charter) and the hat's deny policy (bin/hw-deny as a Claude hook, or as an OpenCode plugin when `runtime` is
     opencode). Returns the kit for claude_launch or start_opencode, plus the env that identifies the session to its
@@ -1203,6 +1203,8 @@ def hat_kit(hat, sid, agent, worktree, runtime="claude", scratch=None, analyst_p
     out.mkdir(parents=True, exist_ok=True)
     kit = {"rules": out / f"{agent}-rules.md"}
     rules = worker_rules_text() + "\n\n" + emp.hat_charter(hat)
+    if hat in emp.AIDLC_HAT_SKILLS and hwlib.aidlc_skills(worktree):  # the lifecycle skills, held to Herdwright's contract
+        rules += "\n" + (HW_HOME / "templates" / "aidlc-layer.md").read_text()
     kit["rules"].write_text(rules)
     identity = {"HW_HAT": hat, "HW_SESSION": f"S{sid}", "HW_WORKTREE": str(worktree),
                 "HW_PROFILE_DIR": str(PROFILE_DIR)}  # so hw-employee and hw-deny find this profile, wherever it is
@@ -1212,6 +1214,8 @@ def hat_kit(hat, sid, agent, worktree, runtime="claude", scratch=None, analyst_p
         identity[hwdeny.PATH_PLACEHOLDERS["{" + key + "}"]] = os.path.relpath(os.path.realpath(path), os.path.realpath(PROFILE_DIR))
     if analyst_paths:
         Path(analyst_paths["evidence"]).mkdir(parents=True, exist_ok=True)  # the guard lets it write inside, not make it
+    if hat == hwlib.PLAN_HAT and (writes := hwlib.plan_session_writes(plan, worktree)):
+        identity["HW_PLAN"] = writes[0]  # an AI-DLC plan session's guard lets it write its plan and the context (hwdeny)
     env = [f"{k}={v}" for k, v in (identity | hwlib.NO_BYTECODE).items()]  # no `__pycache__/` from a worker's test runs
     deny_tools = (hwlib.settings().get("worker") or {}).get("deny_tools") or []
     if runtime == "opencode":
@@ -1485,7 +1489,10 @@ def cmd_spawn(args):
     try:
         hat_kind = emp.load_manifest(hat)["kind"]
         sid = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM sessions").fetchone()[0]  # the session's env names it
-        plan = session_plan_path(hat, tid, sid, kv["repo"], brief)
+        place = repo_path if p.get("worktrees") is False else worktree_path(kv["repo"], kv["branch"])
+        plan = session_plan_path(hat, tid, sid, kv["repo"], brief, place)
+        if problem := plan_place_problem(hat, plan, place, place if place.exists() else repo_path):
+            raise hwgates.Refused(problem)
         hwgates.check_assignment(conn, hat, tid, kv["repo"], kv["branch"],
                                   None if p.get("worktrees") is False else worktree_path(kv["repo"], kv["branch"]), plan)
     except (hwgates.Refused, emp.HatError) as e:
@@ -1550,7 +1557,7 @@ def cmd_spawn(args):
 
     # 2. herdr workspace + agent CLI
     require_lock()
-    kit, env = hat_kit(hat, sid, agent, worktree, runtime, scratch, analyst_paths)
+    kit, env = hat_kit(hat, sid, agent, worktree, runtime, scratch, analyst_paths, plan)
     label = f"T{tid} {t['ticket'] or ''} {kv['repo']}".strip()
     ws = herdr_json(["workspace", "create", "--cwd", str(worktree), "--label", label, "--no-focus",
                      *[a for e in env for a in ("--env", e)]])["result"]
@@ -1576,7 +1583,7 @@ def cmd_spawn(args):
          # an OpenCode worker that failed its start checks is never briefed; a Claude one may wait on a dialog Herdwright answers
          "failed" if failure and runtime == "opencode" else "running", model, effort, str(brief), str(scratch) if scratch else None, hat,
          str(plan),
-         session_start_state(conn, hat, worktree, scratch), ts, ts))
+         session_start_state(conn, hat, worktree, scratch, plan), ts, ts))
     sid = cur.lastrowid
     conn.execute("UPDATE tasks SET status='active' WHERE id=? AND status IN ('intake','parked')", (tid,))
     log_event(conn, tid, "spawn", f"S{sid} {agent} on {kv['repo']} {kv['branch']} ← {kv['base']} ({worktree}); "
@@ -1606,7 +1613,7 @@ def cmd_spawn(args):
             f"{rules} your brief at {brief}, then "
             f"{PROFILE_DIR}/knowledge/repos/{kv['repo']}.md if it exists. "
             f"Your status file is {STATUS_DIR}/S{sid}.log (see 'Report status' in your rules). ")
-    text += hat_intro(conn, hat, tid, plan, analyst_paths)
+    text += hat_intro(conn, hat, tid, plan, analyst_paths, worktree)
     if scratch:
         text += (f"Your scratch folder is {scratch}: keep every clone, download and temporary file there and nowhere "
                  f"else in the project; Herdwright deletes it when your session closes. ")
@@ -1647,33 +1654,53 @@ def analyst_brief_paths(brief):
     return paths
 
 
-def session_start_state(conn, hat, worktree, scratch):
+def session_start_state(conn, hat, worktree, scratch, plan=None):
     """What a session that must leave the code as it found it is held to at `finish`: a review or QA the committed
     code its verdict is about, a plan session or an analyst everything in the worktree but its scratch folder and
     those of the other sessions on that checkout (they write their plan, report and evidence only). None for a build."""
     if hat in emp.UNCHANGED_WORKTREE:
         own = [scratch] if scratch else []  # its own row is written after this
-        return hwlib.worktree_state(worktree, [*own, *hwlib.session_scratch(conn, worktree)])
+        writes = hwlib.plan_session_writes(plan, worktree) if hat == hwlib.PLAN_HAT else []  # an AI-DLC plan and context
+        return hwlib.worktree_state(worktree, [*own, *hwlib.session_scratch(conn, worktree)], without=writes)
     return hwlib.core_tree(worktree) if hat in hwgates.READER_HATS else None
 
 
-def session_plan_path(hat, tid, sid, repo, brief):
+def session_plan_path(hat, tid, sid, repo, brief, worktree):
     """The plan file a new session writes and `hw-employee finish` checks. A build's is the one its brief names, and
     a plan session writes that same file for the build to follow. A
     review or QA reads the build's brief too, but two of them on one task must not share a plan: each would pick the
     other's step labels and finish would count the other's open steps, so each gets its own, named like its findings."""
     if hat in ("review", "qa"):
         return PROFILE_DIR / "briefs" / hwlib.reader_plan_name(hat, tid, sid)
-    return hwlib.brief_plan_file(brief.read_text()) or PROFILE_DIR / "briefs" / f"T{tid}-{repo}-plan.md"
+    named = hwlib.brief_plan_file(brief.read_text())
+    if named and re.fullmatch(hwlib.CHANGE_FOLDER_PLAN, str(named)):  # an AI-DLC change's plan lives in its worktree
+        return Path(worktree) / named
+    return named or PROFILE_DIR / "briefs" / f"T{tid}-{repo}-plan.md"
 
 
-def hat_intro(conn, hat, tid, plan=None, analyst_paths=None):
+def plan_place_problem(hat, plan, worktree, repo):
+    """Why a session that writes the plan (a plan session, a build whose plan is not written yet) would write it in the
+    wrong place, or None: in an AI-DLC repository (its skills as `repo` holds them, hwlib.aidlc_skills) the plan is the
+    change folder's plan in the worktree, which its skills read; anywhere else it is a file in the profile."""
+    if hat != hwlib.PLAN_HAT and not (hat == "build" and not plan.is_file()):
+        return None  # a written plan is followed where it is
+    inside, aidlc = Path(worktree) in plan.parents, hwlib.aidlc_skills(repo) is not None
+    if aidlc and not inside:
+        return ("this repository is AI-DLC: the plan belongs in the worktree, at ai-workspace/changes/<change>/plan.md. "
+                "Name it in the brief's Plan section (templates/brief.md)")
+    if inside and not aidlc:
+        return (f"this repository is not AI-DLC: the plan belongs in the profile, at {PROFILE_DIR / 'briefs'}/T<id>-<repo>-plan.md, "
+                "named in the brief's Plan section")
+    return None
+
+
+def hat_intro(conn, hat, tid, plan=None, analyst_paths=None, worktree=None):
     """The hat's paragraph of the first prompt: the hat, its skills, a review's or QA's own plan file, the task's plan
     for a plan session to write and for a build to follow from its first unticked step (never a ticked one again), and
     the findings drafts earlier sessions on this task left (a fix or a re-review starts from them, not from anyone's
     memory of the work)."""
     text = (f"You wear the {hat} hat. "
-            f"Skills load when they apply (`hw-employee skill show <name>`): {', '.join(emp.load_manifest(hat)['skills'])}. "
+            f"Skills load when they apply (`hw-employee skill show <name>`): {', '.join(emp.hat_skills(hat, worktree))}. "
             f"Herdwright's scripts (`hw-employee`, `hw-checks`, ...) are in {HW_HOME / 'bin'}: call them by that path when they are "
             f"not on your PATH. "
             f"Before HW:DONE run {' or '.join(f'`{line}`' for line in emp.finish_lines(hat))}. ")
@@ -1689,6 +1716,9 @@ def hat_intro(conn, hat, tid, plan=None, analyst_paths=None):
                  f"{analyst_paths['evidence']}. You change nothing else. ")
     if hat == "build" and plan and (steps := hwlib.read_steps(plan)):
         text += plan_handover(plan, steps)
+    if earlier := len(hwlib.task_answers(conn, tid, None)):  # this session's row is not written yet: all are earlier
+        text += (f"The user answered {earlier} question{'s' if earlier > 1 else ''} of earlier sessions on this task: read "
+                 f"them with `hw-employee answers --task` before you ask again. ")
     findings = [r["text"] for r in conn.execute("SELECT text FROM events WHERE task_id=? AND kind='findings' ORDER BY id", (tid,))]
     if findings:
         text += "Findings drafts from earlier sessions on this task, read them: " + "; ".join(findings) + ". "
@@ -1730,8 +1760,14 @@ def plan_to_judge(conn, tid, repo, doing):
 def plan_shown(conn, tid, repo):
     s, plan, text = plan_to_judge(conn, tid, repo, "check")
     print(f"plan  {plan}\nbrief {s['brief']}")
-    for title in hwlib.PLAN_TEST_SECTIONS:
-        print("\n".join([f"## {title}", *capped(hwlib.section_rows(hwlib.plan_section(text, title)))]))
+    if hwlib.is_aidlc_plan(text):  # its new tests are its scenarios' tests
+        sections = {hwlib.PLAN_TEST_SECTIONS[0]: hwlib.section_rows(hwlib.plan_section(text, hwlib.PLAN_TEST_SECTIONS[0])),
+                    hwlib.AIDLC_STORIES: [f"{name} | " + " ".join(re.findall(r"^[ \t]*Test:[ \t]*(.+)$", lines, re.M))
+                                          for name, lines in hwlib.plan_scenarios(text)]}
+    else:
+        sections = {title: hwlib.section_rows(hwlib.plan_section(text, title)) for title in hwlib.PLAN_TEST_SECTIONS}
+    for title, rows in sections.items():
+        print("\n".join([f"## {title}", *capped(rows)]))
     print(f"Read the brief's requirements against these rows. Every requirement has a test and the behaviour to protect "
           f"is listed: `bin/hw plan check T{tid}{f' repo={repo}' if repo else ''} ok`. Otherwise send the plan back to a "
           f"plan session with what is missing.")

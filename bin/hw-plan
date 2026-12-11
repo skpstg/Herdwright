@@ -290,7 +290,7 @@ def cmd_tick(a):
         return 1
     text = ticked(text, chosen, evidence)
     write_atomically(path, text.encode())
-    lint = hwlib.plan_lint(parse(text))
+    lint = hwlib.plan_lint(parse(text), hwlib.is_aidlc_plan(text))
     print("\n".join([f"{path.name}: ticked " + ", ".join(f"step {s['n']}" for s in chosen),
                      f"{path.name}: " + (f"{len(lint)} problem(s)" if lint else "ok")] + ["  - " + p for p in hwlib.cap_lines(lint, 20)]))
     return 1 if lint else 0
@@ -333,7 +333,8 @@ def main(argv=None):
         return 2
     if a.cmd in ("lint", "check"):
         check = hwlib.analysis_plan_problems if getattr(a, "hat", None) == hwlib.ANALYST_HAT else hwlib.plan_check_problems
-        problems = check(path.read_text()) if a.cmd == "check" else hwlib.plan_lint(steps)
+        text = path.read_text()
+        problems = check(text) if a.cmd == "check" else hwlib.plan_lint(steps, hwlib.is_aidlc_plan(text))
         hwlib.emit({"plan": str(path), "problems": problems}, a.json,
                     lambda d: [f"{path.name}: " + ("ok" if not problems else f"{len(problems)} problem(s)")] + ["  - " + p for p in hwlib.cap_lines(problems, 20)])
         return 1 if problems else 0

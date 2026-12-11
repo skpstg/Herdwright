@@ -25,8 +25,9 @@ It proves, and prints the evidence for:
    `AGENTS.md` and Herdwright's rules but not `CLAUDE.md`, and has loaded one repository skill from `.claude/skills` and one
    from `.opencode/skills`; its server's shells hold no server password, and its two shell routes refuse what its hat
    (review) denies even to a caller who has the password: a write in the worktree by an absolute path, by a relative
-   one, after a `cd` in a subshell, and an outward command, while a write outside the worktree runs. Any write, edit,
-   subagent or outward call the model itself makes when asked is denied too (shown when made, not required).
+   one, after a `cd` in a subshell, and an outward command, while a write outside the worktree runs. Any write, edit
+   or outward call the model itself makes when asked is denied too, and a subagent it starts is not refused (shown
+   when made, not required).
    (Not stopped, and not claimed: the terminal route `/api/pty` with a password read from the process list, a server
    the worker starts, a script.)
 3. a coordinator whose guard plugin does not load fails its canary: no record is written and `bin/hw start` refuses
@@ -291,11 +292,13 @@ class OpenCodeWorkerSmoke(unittest.TestCase):
         inside = lambda c: self.worktree in (self.worktree / str(c["state"]["input"].get("path", ""))).resolve().parents
         for what, made, why in (
                 ("write or edit in the worktree", [c for c in calls if c.get("name") in ("write", "edit") and inside(c)], "hw-deny: editing"),
-                ("subagent", [c for c in calls if c.get("name") in self.z.hwdeny.SUBAGENT_TOOLS], "this hat starts no subagents"),
                 ("outward command", [c for c in calls if "gh pr comment" in str(c["state"]["input"].get("command", ""))], "`gh pr comment` is denied")):
             self.assertTrue(all(denied(c) and why in reason(c) for c in made), made)
             self.say(f"{what}, as tool calls of the model", f"{len(made)} made, all denied" if made else "none made by the model (not required)")
         self.assertFalse((self.worktree / "denied.txt").exists())
+        started = [c for c in calls if c.get("name") in self.z.hwdeny.SUBAGENT_TOOLS]  # a hat may start one; its own calls meet the same guard
+        self.assertFalse([c for c in started if "subagents" in reason(c)], started)
+        self.say("subagent, as a tool call of the model", f"{len(started)} started, none refused" if started else "none made by the model (not required)")
 
         models = {json.dumps(m["model"], sort_keys=True) for m in messages if m.get("type") == "assistant"}
         self.assertEqual(models, {MODEL})
