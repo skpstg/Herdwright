@@ -67,13 +67,13 @@ def changed_files(sha):
     return git("diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha).stdout.split()
 
 
-def left_out(path):
+def is_left_out(path):
     return path.startswith(LEFT_OUT)
 
 
 def classify(sha):
     files = changed_files(sha)
-    kept = [f for f in files if not left_out(f)]
+    kept = [f for f in files if not is_left_out(f)]
     if files and not kept:
         return "left-out", files
     in_profile = [f for f in kept if f.startswith(PROFILE_PREFIX)]
@@ -130,7 +130,7 @@ def empty_pick(worktree):
 
 def core(paths):
     """The paths that may go to main: outside profile/ and the left-out paths."""
-    return [p for p in paths if not p.startswith(PROFILE_PREFIX) and not left_out(p)]
+    return [p for p in paths if not p.startswith(PROFILE_PREFIX) and not is_left_out(p)]
 
 
 def merge_resolutions(base):
@@ -175,7 +175,7 @@ def outcome_problem(branch, changed, differing):
     changed was carried (so no merge commit changed them)."""
     if carried := [p for p in changed if p.startswith(PROFILE_PREFIX)]:
         return f"the sync would carry {', '.join(carried)} under {PROFILE_PREFIX} onto {CORE_BRANCH}: refused; {CORE_BRANCH} is unchanged"
-    if carried := [p for p in changed if left_out(p)]:
+    if carried := [p for p in changed if is_left_out(p)]:
         return (f"the sync would carry {', '.join(carried)} onto {CORE_BRANCH}, which it leaves out: refused; "
                 f"{CORE_BRANCH} is unchanged")
     if differing:
@@ -215,7 +215,7 @@ def carry(worktree, branch, tip, owners, skipped):
 def strip_left_out(worktree, sha, before):
     """Take the left-out paths `sha` changed out of its pick, the last commit in `worktree` (on `before`): they stay as
     main had them. Drops the pick when nothing else of it is left. True when the pick stays."""
-    paths = [f for f in changed_files(sha) if left_out(f)]
+    paths = [f for f in changed_files(sha) if is_left_out(f)]
     if not paths or git("rev-parse", "HEAD", cwd=worktree).stdout.strip() == before:
         return True
     take(worktree, before, paths)
@@ -224,6 +224,61 @@ def strip_left_out(worktree, sha, before):
         return False
     git("commit", "-q", "--amend", "--no-edit", "--no-verify", cwd=worktree)
     return True
+
+
+def resolve_conflict(worktree, r, before, start, owners, tip, why):
+    """Resolve the conflicts of the cherry-pick under way in `worktree`: left-out paths keep main's side (`before`), core
+    paths take the reviewed version from their merge commit. Aborts the sync, main reset to `start`, when a conflict has
+    no reviewed version (`why` says why). Returns the picked commit and the core paths resolved."""
+    every = conflicted(worktree)
+    paths = core(every)
+    unresolved = [p for p in paths if p not in owners]
+    if not every or unresolved:
+        git("cherry-pick", "--abort", cwd=worktree, check=False)
+        git("reset", "-q", "--hard", start, cwd=worktree)
+        die(f"cherry-pick onto {CORE_BRANCH} failed and was aborted; {CORE_BRANCH} is unchanged:\n"
+            f"{r.stdout}{r.stderr}" + (f"({why(unresolved)})" if unresolved else ""))
+    sha = git("rev-parse", "CHERRY_PICK_HEAD", cwd=worktree).stdout.strip()
+    take(worktree, before, [p for p in every if is_left_out(p)])  # main's side: they stay as main has them
+    for path in paths:
+        take(worktree, resolution(sha, path, owners, tip), [path])
+    return sha, paths
+
+
+def finish_resolved_pick(worktree, sha, paths, branch):
+    """Go on with the cherry-pick of `sha` once its conflicts are resolved: skip it when nothing of it is left, otherwise
+    commit it. Returns git's result and whether the pick was skipped."""
+    if empty_pick(worktree):  # the reviewed version is what main has now: nothing of the commit is left
+        if paths:
+            print(f"skipped {sha[:9]} {subject_of(sha)}: nothing of it is left once {', '.join(paths)} "
+                  f"took the reviewed version, which {CORE_BRANCH} already holds")
+        return git("cherry-pick", "--skip", cwd=worktree, check=False), True
+    if paths:
+        print(f"resolved  {sha[:9]} {subject_of(sha)}: took {branch}'s version of "
+              f"{', '.join(paths)} (the conflict was resolved in a merge commit)")
+    return git("cherry-pick", "--continue", cwd=worktree, check=False, env={"GIT_EDITOR": "true"}), False
+
+
+def pick_without_left_out(worktree, pick, branch, owners, tip, start, why):
+    """Cherry-pick `pick` onto main in `worktree`, resolving its conflicts, then take the left-out paths it changed back
+    out of it. Returns the commits whose change main already held (empty picks) and [(commit, paths resolved)]."""
+    empty, resolved = [], []
+    before = git("rev-parse", "HEAD", cwd=worktree).stdout.strip()
+    r = git("cherry-pick", "-x", pick, cwd=worktree, check=False)
+    while r.returncode != 0:
+        if sha := empty_pick(worktree):
+            empty.append(sha)  # its change is on main already, though `git cherry` could not tell
+            r = git("cherry-pick", "--skip", cwd=worktree, check=False)
+            continue
+        sha, paths = resolve_conflict(worktree, r, before, start, owners, tip, why)
+        if paths:
+            resolved.append((sha, paths))
+        r, skipped = finish_resolved_pick(worktree, sha, paths, branch)
+        if skipped and not paths:
+            empty.append(sha)
+    if not strip_left_out(worktree, pick, before):
+        empty.append(pick)
+    return empty, resolved
 
 
 def subject_of(sha):
@@ -338,44 +393,12 @@ def main():
             main_merged = is_ancestor(start, tip)
             owners = {} if stop_at or not main_merged else merge_resolutions(sync_base(branch))
             owners = {p: m for p, m in owners.items() if p not in skipped}
+            why = lambda paths: unresolved_why(branch, paths, stop_at, main_merged, skipped)
             empty, resolved = [], []
             for pick in picks:  # one at a time, so each pick can be taken out of the left-out paths it changes
-                before = git("rev-parse", "HEAD", cwd=tmp).stdout.strip()
-                r = git("cherry-pick", "-x", pick, cwd=tmp, check=False)
-                while r.returncode != 0:
-                    if sha := empty_pick(tmp):
-                        empty.append(sha)  # its change is on main already, though `git cherry` could not tell
-                        r = git("cherry-pick", "--skip", cwd=tmp, check=False)
-                        continue
-                    every = conflicted(tmp)
-                    paths = core(every)
-                    unresolved = [p for p in paths if p not in owners]
-                    if not every or unresolved:
-                        git("cherry-pick", "--abort", cwd=tmp, check=False)
-                        git("reset", "-q", "--hard", start, cwd=tmp)
-                        die(f"cherry-pick onto {CORE_BRANCH} failed and was aborted; {CORE_BRANCH} is unchanged:\n"
-                            f"{r.stdout}{r.stderr}" + (f"({unresolved_why(branch, unresolved, stop_at, main_merged, skipped)})"
-                                                       if unresolved else ""))
-                    sha = git("rev-parse", "CHERRY_PICK_HEAD", cwd=tmp).stdout.strip()
-                    take(tmp, before, [p for p in every if left_out(p)])  # main's side: they stay as main has them
-                    for path in paths:
-                        take(tmp, resolution(sha, path, owners, tip), [path])
-                    if paths:
-                        resolved.append((sha, paths))
-                    if empty_pick(tmp):  # the reviewed version is what main has now: nothing of the commit is left
-                        if paths:
-                            print(f"skipped {sha[:9]} {subject_of(sha)}: nothing of it is left once {', '.join(paths)} "
-                                  f"took the reviewed version, which {CORE_BRANCH} already holds")
-                        else:
-                            empty.append(sha)
-                        r = git("cherry-pick", "--skip", cwd=tmp, check=False)
-                    else:
-                        if paths:
-                            print(f"resolved  {sha[:9]} {subject_of(sha)}: took {branch}'s version of "
-                                  f"{', '.join(paths)} (the conflict was resolved in a merge commit)")
-                        r = git("cherry-pick", "--continue", cwd=tmp, check=False, env={"GIT_EDITOR": "true"})
-                if not strip_left_out(tmp, pick, before):
-                    empty.append(pick)
+                pick_empty, pick_resolved = pick_without_left_out(tmp, pick, branch, owners, tip, start, why)
+                empty += pick_empty
+                resolved += pick_resolved
             for sha in empty:
                 print(f"skipped {sha[:9]}: its change is already on {CORE_BRANCH} (the cherry-pick was empty)")
             picked = git("rev-list", "--count", f"{start}..HEAD", cwd=tmp).stdout.strip()
