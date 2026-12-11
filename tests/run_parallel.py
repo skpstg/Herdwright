@@ -3,9 +3,9 @@
 Usage: cd tests && python3 -B run_parallel.py [--jobs N]
 
 Each class runs as `python3 -B -m unittest -v <module.Class>` (a module that does not import runs as `<module>`, so
-its import error is shown). The run fails when any class fails or ends without a unittest summary; each failing class's
-output is printed in full. Each class's seconds are kept in .timings.json (not committed) to order the next run:
-classes with no record first, then the slowest.
+its import error is shown). The run fails when it finds no class, or any class fails or ends without a unittest
+summary; each failing class's output is printed in full. Each class's seconds are kept in .timings.json (not
+committed) to order the next run: classes with no record first, then the slowest.
 """
 import argparse
 import concurrent.futures
@@ -70,6 +70,9 @@ def main(argv):
         parser.error("--jobs must be at least 1")
     started = time.monotonic()
     units = slowest_first(runnable_units(Path.cwd()), read_timings())
+    if not units:
+        print(f"FAILED: no test classes found in {Path.cwd()} (run it from tests/)")
+        return 1
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         for result in pool.map(run_unit, units):

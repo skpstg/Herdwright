@@ -90,6 +90,13 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("FAILED test_crash.Crashes", out)
 
+    def test_a_folder_with_no_test_classes_fails_the_run(self):
+        folder = self.folder({"helper.py": "VALUE = 1\n"})
+        code, out = self.run_runner(folder)
+        self.assertEqual(code, 1, out)
+        self.assertIn("no test classes found", out)
+        self.assertFalse((folder / ".timings.json").exists())
+
     def test_classes_start_slowest_first(self):
         sys.path.insert(0, str(RUNNER.parent))
         self.addCleanup(sys.path.remove, str(RUNNER.parent))
