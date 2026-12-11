@@ -407,7 +407,7 @@ class UsageTests(unittest.TestCase):
     def test_help_is_complete(self):
         code, out = self.fx.cli("--help")
         self.assertEqual(code, 0)
-        for word in ("index", "usage", "--since", "--task", "--by", "task|hat|model|day", "--json", "unreadable",
+        for word in ("index", "usage", "insights", "--since", "--task", "--by", "task|hat|model|day", "--json", "unreadable",
                      "OpenCode", "Claude Code", "never", ".cache/history",
                      "creation date", "transcript gone"):
             self.assertIn(word, out)
