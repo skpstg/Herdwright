@@ -23,8 +23,8 @@ Usage
       rows largest first within their unit, tokens before characters, never converted into one another. In tokens:
       cache reads against new input (input + cache write) and the number of calls; starts, each session's first call.
       In characters: long output (shell results over 10,000 characters) and re-reads (a file read again in one
-      transcript, by Read or by cat/head/tail/sed with a plain path word; a shell read whose path is not plain is
-      counted apart as not attributable). The tokens of a single result are not recorded, so they are named "not
+      transcript, by Read or by cat/head/tail/sed with a plain path word, never a redirection target or `sed -i`; a
+      shell read whose path is not plain is counted apart as not attributable). The tokens of a single result are not recorded, so they are named "not
       measured", never estimated; OpenCode sessions give token rows only. Then one fixed fix per row with a figure.
       A task neither done nor cancelled is headed "task open: figures so far". File paths are compared in memory
       only, never printed. exit 2 when the task has no session.
@@ -580,7 +580,7 @@ FIXES = {"cache reads": "shorter sessions: every call re-reads the whole context
 
 def shell_read_paths(command):
     """The file each shell read (cat, head, tail, sed) in command reads: its path word, or None when that word is not
-    plain (a variable, a quote). A reader with no file (it reads a pipe) is no read.
+    plain (a variable, a quote). A reader with no file (it reads a pipe) is no read, nor is `sed -i` (it writes).
     shortcut: paths compare as written, so a relative and an absolute path to one file are two files; resolve them
     against the session's working folder if that undercount matters."""
     for segment in SEGMENT_SPLIT.split(command):
@@ -588,13 +588,22 @@ def shell_read_paths(command):
         while words and ASSIGNMENT.match(words[0]):
             words.pop(0)
         program = words[0].rsplit("/", 1)[-1] if words else None
-        if program not in FILE_READERS:
+        if program not in FILE_READERS or (program == "sed" and any(w.startswith(("-i", "--in-place")) for w in words)):
             continue
-        args = [w for w in words[1:] if not w.startswith("-")]
-        if program == "sed":
-            args = args[1:]  # its script
+        args = read_arguments(program, words[1:])
         if args and not args[-1].isdigit():  # a bare number is a line count (`head -n 20`): it reads a pipe
             yield args[-1] if PLAIN_WORD.fullmatch(args[-1]) else None
+
+
+def read_arguments(program, words):
+    """A reader's words without its flags, redirections (`2>&1`, `>out`, and the target after a bare `>`) and sed's
+    script."""
+    args, after_output_redirect = [], False
+    for w in words:
+        if not (after_output_redirect or w.startswith("-") or "<" in w or ">" in w):
+            args.append(w)
+        after_output_redirect = w.endswith(">")
+    return args[1:] if program == "sed" else args
 
 
 def text_length(content):
@@ -604,39 +613,65 @@ def text_length(content):
     return sum(len(b["text"]) for b in content or [] if isinstance(b, dict) and isinstance(b.get("text"), str))
 
 
+def line_blocks(line):
+    """The content blocks (dicts) of one transcript line's message; none for a line of another shape."""
+    try:
+        message = json.loads(line).get("message")
+    except (ValueError, AttributeError):
+        return []
+    content = message.get("content") if isinstance(message, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def transcript_blocks(path):
+    """Each content block of one transcript file, in order; raises Unreadable."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            yield from (block for line in fh for block in line_blocks(line))
+    except OSError as e:
+        raise Unreadable(f"cannot read ({e.__class__.__name__})") from None
+
+
+def tool_target(block):
+    """(tool name, the command of a shell call or the file of a Read, else None): all of a call the figures need."""
+    name, tool_input = block.get("name"), block.get("input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    key = "command" if name in SHELL_TOOLS else "file_path" if name == "Read" else None
+    target = tool_input.get(key) if key else None
+    return name, target if isinstance(target, str) else None
+
+
 def read_tool_figures(path):
     """(lengths of shell results, [(read path or None, its result's length)] in call order) of one transcript file.
     Paths are compared in memory and never kept past the report."""
     uses, lengths = {}, {}
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    message = json.loads(line).get("message")
-                except (ValueError, AttributeError):
-                    continue
-                content = message.get("content") if isinstance(message, dict) else None
-                for block in content if isinstance(content, list) else []:
-                    if not isinstance(block, dict):
-                        continue
-                    if block.get("type") == "tool_use" and isinstance(block.get("id"), str):
-                        uses[block["id"]] = (block.get("name"), block.get("input") if isinstance(block.get("input"), dict) else {})
-                    elif block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str):
-                        lengths[block["tool_use_id"]] = text_length(block.get("content"))
-    except OSError as e:
-        raise Unreadable(f"cannot read ({e.__class__.__name__})") from None
+    for block in transcript_blocks(path):
+        if block.get("type") == "tool_use" and isinstance(block.get("id"), str):
+            uses[block["id"]] = tool_target(block)
+        elif block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str):
+            lengths[block["tool_use_id"]] = text_length(block.get("content"))
     outputs, reads = [], []
-    for uid, (name, tool_input) in uses.items():
+    for uid, (name, target) in uses.items():
         length = lengths.get(uid, 0)
         if name in SHELL_TOOLS:
             outputs.append(length)
-            command = tool_input.get("command")
-            paths = list(shell_read_paths(command)) if isinstance(command, str) else []
+            paths = list(shell_read_paths(target)) if target else []
             # one result per command: its characters go to the command's last read only
             reads += [(p, length if n == len(paths) - 1 else 0) for n, p in enumerate(paths)]
         elif name == "Read":
-            reads.append((tool_input.get("file_path") if isinstance(tool_input.get("file_path"), str) else None, length))
+            reads.append((target, length))
     return outputs, reads
+
+
+def transcript_file_figures(path, own):
+    """(counts, shell results' lengths, reads) of one transcript file, or None when a sub-agent's is unreadable;
+    raises Unreadable for the session's own transcript (own)."""
+    try:
+        return read_claude_file(path), *read_tool_figures(path)
+    except Unreadable:
+        if own:
+            raise
+        return None  # a broken sub-agent transcript does not hide its session
 
 
 def claude_figures(path):
@@ -644,18 +679,37 @@ def claude_figures(path):
     shell results' lengths, and its reads per transcript file (each file is one context); raises Unreadable."""
     messages, outputs, reads = {}, [], []
     for n, f in enumerate(transcript_files(path)):
-        try:
-            counts = read_claude_file(f)
-            file_outputs, file_reads = read_tool_figures(f)
-        except Unreadable:
-            if n == 0:
-                raise
-            continue  # a broken sub-agent transcript does not hide its session
-        for mid, u in counts["messages"].items():
+        figures = transcript_file_figures(f, own=n == 0)
+        if figures is None:
+            continue
+        for mid, u in figures[0]["messages"].items():
             messages.setdefault(mid, u)
-        outputs += file_outputs
-        reads.append(file_reads)
+        outputs += figures[1]
+        reads.append(figures[2])
     return {"runtime": "claude", "calls": list(messages.values()), "outputs": outputs, "reads": reads}
+
+
+def session_figures(row, claude, opencode):
+    """One task DB session row's figures; raises Unreadable."""
+    rid = row.get("claude_session_id")
+    if not rid:
+        raise Unreadable("no runtime session id")
+    if rid.startswith(OPENCODE_PREFIX):
+        return {"runtime": "opencode", "calls": list(opencode.read(rid)["messages"].values())}
+    if rid not in claude:
+        raise Unreadable(claude.missing(row.get("created_at")))
+    return claude_figures(claude[rid])
+
+
+def count_sessions(rows, claude, opencode):
+    """(counted sessions' figures, Counter of the reasons the others were not counted)."""
+    counted, not_counted = [], Counter()
+    for row in rows:
+        try:
+            counted.append({**session_figures(row, claude, opencode), "hat": row.get("hat") or "(none)"})
+        except Unreadable as e:
+            not_counted[str(e)] += 1
+    return counted, not_counted
 
 
 def task_figures(db_path, claude_dir, opencode_db, task):
@@ -663,25 +717,9 @@ def task_figures(db_path, claude_dir, opencode_db, task):
     rows = [r for r in session_rows(db_path, None) if r.get("task_id") == task]
     if not rows:
         return None
-    counted, not_counted, claude = [], Counter(), None
     opencode = OpenCode(opencode_db)
     try:
-        for row in rows:
-            rid = row.get("claude_session_id")
-            try:
-                if not rid:
-                    raise Unreadable("no runtime session id")
-                if rid.startswith(OPENCODE_PREFIX):
-                    figures = {"runtime": "opencode", "calls": list(opencode.read(rid)["messages"].values())}
-                else:
-                    claude = claude if claude is not None else ClaudeFiles(claude_dir)
-                    if rid not in claude:
-                        raise Unreadable(claude.missing(row.get("created_at")))
-                    figures = claude_figures(claude[rid])
-            except Unreadable as e:
-                not_counted[str(e)] += 1
-                continue
-            counted.append({**figures, "hat": row.get("hat") or "(none)"})
+        counted, not_counted = count_sessions(rows, ClaudeFiles(claude_dir), opencode)
     finally:
         opencode.close()
     return counted, by_count(not_counted.elements())
@@ -692,7 +730,9 @@ def task_is_open(db_path, task):
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         row = conn.execute("SELECT status FROM tasks WHERE id=?", (task,)).fetchone()
-    except sqlite3.Error:
+    except sqlite3.Error as e:
+        if "no such table" not in str(e):
+            raise SystemExit(f"hw-history: cannot read tasks from {db_path}: {e}") from None
         row = None  # a task DB without a tasks table
     finally:
         conn.close()
@@ -700,32 +740,34 @@ def task_is_open(db_path, task):
 
 
 def token_rows(sessions):
+    sessions = [s for s in sessions if s["calls"]]  # a session with no API call has no start and no tokens
     calls = [c for s in sessions for c in s["calls"]]
     cache_read = sum(c["cache_read"] for c in calls)
     new_input = sum(c["input"] + c["cache_write"] for c in calls)
-    starts = sum(s["calls"][0]["input"] + s["calls"][0]["cache_write"] + s["calls"][0]["cache_read"]
-                 for s in sessions if s["calls"])
+    starts = sum(s["calls"][0]["input"] + s["calls"][0]["cache_write"] + s["calls"][0]["cache_read"] for s in sessions)
     return [{"category": "cache reads", "unit": "tokens", "figure": cache_read, "tokens": cache_read,
              "new_input": new_input, "ratio": round(cache_read / new_input, 1) if new_input else None, "calls": len(calls)},
             {"category": "starts", "unit": "tokens", "figure": starts, "tokens": starts, "sessions": len(sessions),
              "by_hat": by_count(s["hat"] for s in sessions)}]
 
 
+def reread_counts(reads):
+    """(files read more than once, repeated reads, their characters, reads with no attributable path) of one context."""
+    seen, repeated, characters = Counter(), 0, 0
+    for path, length in reads:
+        seen[path] += 1
+        if path is not None and seen[path] > 1:
+            repeated += 1
+            characters += length
+    unknown = seen.pop(None, 0)
+    return sum(1 for n in seen.values() if n > 1), repeated, characters, unknown
+
+
 def character_rows(sessions):
     claude = [s for s in sessions if s["runtime"] == "claude"]
     long = [n for s in claude for n in s["outputs"] if n > LONG_OUTPUT_CHARS]
-    files = repeated = characters = unknown = 0
-    for reads in (r for s in claude for r in s["reads"]):
-        seen = Counter()
-        for path, length in reads:
-            if path is None:
-                unknown += 1
-                continue
-            seen[path] += 1
-            if seen[path] > 1:
-                repeated += 1
-                characters += length
-        files += sum(1 for n in seen.values() if n > 1)
+    counts = [reread_counts(reads) for s in claude for reads in s["reads"]]
+    files, repeated, characters, unknown = map(sum, zip((0, 0, 0, 0), *counts))
     note = {"note": OPENCODE_NOT_MEASURED} if len(claude) < len(sessions) else {}
     return [{"category": "long output", "unit": "characters", "figure": sum(long), "characters": sum(long),
              "results": len(long), "largest": max(long, default=0), "over": LONG_OUTPUT_CHARS, "tokens": "not measured",

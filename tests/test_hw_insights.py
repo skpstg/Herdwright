@@ -4,7 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from test_hw_history import SECRET, Fixture, assistant, standard_claude, write_jsonl
+from test_hw_history import SECRET, Fixture, assistant, standard_claude, user, write_jsonl
 
 NOT_MEASURED = "tokens of single results (long output, re-reads): not measured"
 
@@ -307,6 +307,44 @@ class FixTests(InsightsCase):
         text = self.run_text()
         for fix in data["fixes"]:
             self.assertIn(fix["text"], text)
+
+
+class ReviewFindingTests(InsightsCase):
+    def rereads_of(self, *commands):
+        self.fx.session(1, 7, "build", "aa-1")
+        self.fx.claude_transcript("aa-1", [
+            *assistant("m1", "2026-11-01T09:00:00Z", tools=[("Bash", {"command": c}) for c in commands]),
+            *(result(f"m1-{n}", 100) for n in range(len(commands)))])
+        r = self.rows(self.run_json())["re-reads"]
+        return r["files"], r["repeated"], r["not_attributable"]
+
+    def test_redirection_target_is_not_a_read(self):
+        # two files written to one target: no file is read twice
+        self.assertEqual(self.rereads_of("cat /w/a.py > /w/out.txt", "cat /w/b.py >/w/out.txt",
+                                         "head -5 /w/c.py >> /w/out.txt"), (0, 0, 0))
+
+    def test_redirected_stream_keeps_the_read(self):
+        self.assertEqual(self.rereads_of("cat /w/a.py 2>&1", "cat /w/a.py 2>/dev/null"), (1, 1, 0))
+
+    def test_sed_in_place_is_not_a_read(self):
+        self.assertEqual(self.rereads_of("sed -i 's/x/y/' /w/a.py", "sed -i '' 's/x/y/' /w/a.py"), (0, 0, 0))
+
+    def test_session_without_calls_is_not_a_start(self):
+        standard_claude(self.fx)
+        self.fx.session(2, 7, "qa", "bb-2")
+        self.fx.claude_transcript("bb-2", [user("2026-11-01T09:00:00Z", "hello")])
+        starts = self.rows(self.run_json())["starts"]
+        self.assertEqual((starts["sessions"], starts["by_hat"]), (1, {"build": 1}))
+        self.assertIn("1 start,", self.run_text())
+
+    def test_task_db_error_surfaces(self):
+        standard_claude(self.fx)
+        conn = sqlite3.connect(self.fx.db)
+        conn.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT)")  # no status column
+        conn.commit()
+        conn.close()
+        code, _ = self.fx.cli("insights", "--task", "T7")
+        self.assertIn("cannot read tasks", str(code))  # SystemExit's message is its code
 
 
 if __name__ == "__main__":
