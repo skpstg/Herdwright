@@ -730,7 +730,7 @@ class HwTests(unittest.TestCase):
         (self.root / "briefs").mkdir(exist_ok=True)
         (self.root / "briefs" / "T1-scratch-plan.md").write_text("- [x] a\n- [x] b\n- [ ] c\n")
         usage = {"output": 400_000, "input": 10, "cache_read": 5, "cache_write": 7}
-        with patch.object(self.z, "claude_usage", return_value=usage):
+        with patch.object(self.z, "session_tokens", return_value=usage):
             self.z.record_spend(conn, s)
             rows = self.z.spend_rows()
             self.assertEqual((rows[0]["session"], rows[0]["plan_done"], rows[0]["plan_total"]), (1, 2, 3))

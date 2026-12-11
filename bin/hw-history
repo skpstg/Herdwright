@@ -36,6 +36,11 @@ Sources
   counts and is shown as "transcript gone, counts kept". A last line cut off mid-write (a live session) is ignored.
   A session the task DB has no runtime session id for is counted as "no runtime session id". `usage` breaks both
   down: unreadable by reason, no runtime session id by the session's runtime.
+  The coordinator: `bin/hw lock acquire` records the runtime session id of each session that takes the lock in
+  coordinators.json next to the index; those are indexed as C<n> entries (never a task DB session's id), kept out of
+  `usage`, and summed by coordinator_tokens for `bin/hw status`. Each entry also keeps its tokens per local day.
+  `bin/hw` loads this file as a module: every token figure it shows (status, task show, a DONE, the token cap) comes
+  from this index.
 """
 import argparse
 import contextlib
@@ -62,6 +67,8 @@ SHELL_TOOLS = {"Bash", "bash", "shell"}
 OPENCODE_PREFIX = "ses_"
 GROUPINGS = ("task", "hat", "model", "day")
 MISSING = "missing"
+COORDINATORS_FILE = "coordinators.json"  # next to the index: written by `bin/hw lock acquire`
+COORDINATOR = "coordinator"
 
 
 class Unreadable(Exception):
@@ -142,7 +149,7 @@ def count_claude_line(counts, line, line_key):
     mid = message.get("id") or line_key
     usage = message.get("usage")
     if mid not in counts["messages"] and isinstance(usage, dict):
-        counts["messages"][mid] = {k: number(usage.get(v)) for k, v in CLAUDE_USAGE.items()}
+        counts["messages"][mid] = {**{k: number(usage.get(v)) for k, v in CLAUDE_USAGE.items()}, "day": local_day(ts)}
         if isinstance(message.get("model"), str) and not message["model"].startswith("<"):
             counts["models"][message["model"]] += 1
     for block in message.get("content") or []:
@@ -151,6 +158,14 @@ def count_claude_line(counts, line, line_key):
             if block["name"] in SHELL_TOOLS:
                 count_command(counts, block.get("input"))
     return 1
+
+
+def local_day(ts):
+    """The local date (YYYY-MM-DD) of a transcript's ISO timestamp, or None."""
+    try:
+        return datetime.fromisoformat(ts).astimezone().strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        return None
 
 
 def number(value):
@@ -293,15 +308,16 @@ class OpenCode:
             elif typ == "skill":
                 counts["calls"]["skill"] += 1
             elif typ == "assistant":
-                self.assistant(counts, n, d)
+                self.assistant(counts, n, d, created)
         return counts
 
     @staticmethod
-    def assistant(counts, n, d):
+    def assistant(counts, n, d, created=None):
         tokens = d.get("tokens") if isinstance(d.get("tokens"), dict) else {}
         cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
         counts["messages"][f"row-{n}"] = {"input": number(tokens.get("input")), "output": number(tokens.get("output")),
-                                          "cache_read": number(cache.get("read")), "cache_write": number(cache.get("write"))}
+                                          "cache_read": number(cache.get("read")), "cache_write": number(cache.get("write")),
+                                          "day": local_day(ms_iso(created)) if isinstance(created, int) else None}
         model = (d.get("model") or {}).get("id") if isinstance(d.get("model"), dict) else None
         if isinstance(model, str):
             counts["models"][model] += 1
@@ -343,7 +359,8 @@ def build_index(db_path, claude_dir, opencode_db, index_path, since=None, stats=
     stats = stats if stats is not None else Counter()
     opencode = OpenCode(opencode_db)
     try:
-        index_sessions(sessions, session_rows(db_path, since), claude_dir, opencode, stats)
+        rows = session_rows(db_path, since)
+        index_sessions(sessions, rows + coordinator_rows(index_path, db_path), claude_dir, opencode, stats)
     finally:
         opencode.close()
     for s in sessions.values():
@@ -354,11 +371,26 @@ def build_index(db_path, claude_dir, opencode_db, index_path, since=None, stats=
     return index
 
 
+def coordinator_rows(index_path, db_path):
+    """The coordinator's sessions as rows to index (key C<n>, hat "coordinator", no task), from coordinators.json next to
+    the index: `bin/hw lock acquire` records there the runtime session id of each session that takes the lock. An id
+    that is a worker's (a session in the task DB) is never a coordinator's."""
+    try:
+        recorded = json.loads((Path(index_path).parent / COORDINATORS_FILE).read_text())
+    except (OSError, ValueError):
+        return []
+    workers = {r.get("claude_session_id") for r in session_rows(db_path, None)}
+    return [{"key": f"C{n}", "task_id": None, "hat": COORDINATOR, "created_at": c.get("acquired_at"),
+             "claude_session_id": c["session"], "runtime": None}
+            for n, c in enumerate(recorded, 1) if isinstance(c, dict) and c.get("session") and c["session"] not in workers]
+
+
 def index_sessions(sessions, rows, claude_dir, opencode, stats):
-    """Update sessions (key S<id>) in place from the task DB rows; a transcript whose fingerprint is unchanged is not read."""
+    """Update sessions (key S<id>, a coordinator's C<n>) in place from the rows; a transcript whose fingerprint is
+    unchanged is not read."""
     claude = None
     for row in rows:
-        key = f"S{row['id']}"
+        key = row.get("key") or f"S{row['id']}"
         rid = row.get("claude_session_id")
         entry = {"task": row.get("task_id"), "hat": row.get("hat"), "created": row.get("created_at"),
                  "db_model": row.get("model")}
@@ -397,8 +429,13 @@ def index_sessions(sessions, rows, claude_dir, opencode, stats):
 
 def summarize(counts):
     tokens = {k: sum(m[k] for m in counts["messages"].values()) for k in TOKEN_KEYS}
+    by_day = {}
+    for m in counts["messages"].values():
+        day = by_day.setdefault(m.get("day") or "(unknown)", dict.fromkeys(TOKEN_KEYS, 0))
+        for k in TOKEN_KEYS:
+            day[k] += m[k]
     top_model = counts["models"].most_common(1)
-    return {"start": counts["start"], "end": counts["end"], "calls": dict(counts["calls"]), "tokens": tokens,
+    return {"start": counts["start"], "end": counts["end"], "calls": dict(counts["calls"]), "tokens": tokens, "tokens_by_day": by_day,
             "commands": [[h, n] for h, n in sorted(counts["commands"].items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_COMMANDS]],
             "transcript_model": top_model[0][0] if top_model else None}
 
@@ -429,8 +466,8 @@ def group_key(s, by):
 
 
 def usage(index, by="task", task=None, since=None):
-    chosen = [s for s in index["sessions"].values()
-              if (task is None or s.get("task") == task) and (not since or (s.get("created") or "")[:10] >= since)]
+    chosen = [s for key, s in index["sessions"].items() if not key.startswith("C")  # the coordinator's: coordinator_tokens
+              and (task is None or s.get("task") == task) and (not since or (s.get("created") or "")[:10] >= since)]
     ok = [s for s in chosen if s.get("status") == "ok"]
     groups = {}
     commands = Counter()
@@ -462,6 +499,23 @@ def usage(index, by="task", task=None, since=None):
             "no_id_by_runtime": by_count(s.get("runtime") or "(unknown)" for s in chosen if s.get("status") == "no-id"),
             "transcript_gone": sum(1 for s in ok if s.get("transcript") == "gone"),
             "indexed_at": index.get("indexed_at")}
+
+
+def coordinator_tokens(index, day):
+    """The coordinator's use, apart from every task: {"day": tokens on that local date, "all": since records began,
+    "counted": sessions with counts, "not_counted": recorded sessions without}."""
+    out = {"day": dict.fromkeys(TOKEN_KEYS, 0), "all": dict.fromkeys(TOKEN_KEYS, 0), "counted": 0, "not_counted": 0}
+    for key, s in index["sessions"].items():
+        if not key.startswith("C"):
+            continue
+        if s.get("status") != "ok":
+            out["not_counted"] += 1
+            continue
+        out["counted"] += 1
+        for k in TOKEN_KEYS:
+            out["all"][k] += (s.get("tokens") or {}).get(k, 0)
+            out["day"][k] += ((s.get("tokens_by_day") or {}).get(day) or {}).get(k, 0)
+    return out
 
 
 def by_count(values):

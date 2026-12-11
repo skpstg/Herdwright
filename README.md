@@ -275,6 +275,29 @@ Claude Code or the model picker in OpenCode. That Claude Code picks up the two s
 `max` for one session only, is how Claude Code behaved when this was written, not something Herdwright's tests can show.
 <!-- note: how the runtimes behave; observed, not a tested mechanism -->
 
+## Tokens
+
+Every figure is in tokens, the four kinds kept apart because they cost differently:
+`in · out · cache-write · cache-read`, then their total. They come from `bin/hw-history`, the one reader of the
+runtimes' transcripts, which reads a transcript again only when it changed. No figure costs a model call.
+<!-- test: test_hw_tokens.py::TokenTests.test_status_reads_each_transcript_at_most_once; test_hw_tokens.py::TokenTests.test_full_status_session_line_shows_its_tokens -->
+
+- `bin/hw status` shows each open task's tokens so far, and says how many of its sessions could not be counted (no
+  runtime session id, or no transcript left). `bin/hw task show` adds each session's tokens and a "tokens by step"
+  block (plan, build, qa, review, analyst). A worker's DONE reaches the coordinator with the task's tokens so far and
+  that session's own.
+  <!-- test: test_hw_tokens.py::TokenTests.test_digest_line_shows_the_tasks_tokens_kept_apart; test_hw_tokens.py::TokenTests.test_digest_line_names_sessions_not_counted; test_hw_tokens.py::TokenTests.test_task_show_lists_tokens_per_session_and_per_step; test_hw_tokens.py::TokenTests.test_subagent_tokens_count_into_their_session; test_hw_tokens.py::TokenTests.test_done_text_carries_the_task_and_session_tokens -->
+- **The coordinator's own use** is reported apart, on a `Coordinator:` line in `status` (today, and since records
+  began), and is in no task's figure: one coordinator session serves every task at once. Each session that takes the
+  lock is recorded for this, so the count starts from the first start after this feature.
+  <!-- test: test_hw_tokens.py::TokenTests.test_status_shows_the_coordinators_use_apart; test_hw_tokens.py::TokenTests.test_acquiring_the_lock_records_the_coordinator_session_once; test_hw_tokens.py::TokenTests.test_worker_sessions_are_not_coordinator_use -->
+- **A token cap per task** is optional and off until you set one: `bin/hw task set T<id> token_cap=20M` (`<n>`,
+  `<n>k`, `<n>M`, `<n>G`; `off` removes it). It counts all four kinds together. When a task reaches it, the watcher
+  asks you once, tells the task's working sessions to stop at the end of their current step, and starts or prompts
+  nothing more for it. Lift it for that task (`token_cap=off`, or a higher cap) or for every task
+  (`bin/hw configure --token-cap off`; `on` holds each task's cap again), then answer the question: its sessions go on.
+  <!-- test: test_hw_tokens.py::TokenTests.test_a_token_cap_can_be_set_and_is_shown; test_hw_tokens.py::TokenTests.test_a_bad_token_cap_is_refused; test_hw_tokens.py::TokenTests.test_no_cap_raises_no_event; test_hw_tokens.py::TokenTests.test_reaching_the_cap_stops_the_workers_and_asks_once; test_hw_tokens.py::TokenTests.test_a_task_stopped_at_its_cap_starts_and_prompts_nothing; test_hw_tokens.py::TokenTests.test_lifting_one_tasks_cap_resumes_it; test_hw_tokens.py::TokenTests.test_lifting_the_cap_for_every_task -->
+
 ## What the guards are, and what they are not
 
 A guard is a check before each tool call and each plain shell command. It stops a session doing by mistake what its

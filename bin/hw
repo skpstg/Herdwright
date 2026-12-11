@@ -22,6 +22,7 @@ import atexit
 import base64
 import contextlib
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -38,6 +39,7 @@ import time
 import urllib.request
 from collections import namedtuple
 from datetime import datetime, timezone
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -151,6 +153,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   description TEXT,
   status TEXT NOT NULL DEFAULT 'intake',
   size TEXT,  -- normal: plan, build, qa, review; small: the build writes its own plan (hwlib.TASK_SIZES)
+  token_cap INTEGER,  -- tokens (all four kinds) the task may use before the watcher stops it and asks; NULL: no cap
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -494,6 +497,18 @@ def require_lock():
     die("this session doesn't hold the Herdwright lock for this profile; run `bin/hw lock acquire` first.")
 
 
+def record_coordinator(caller):
+    """Remember the runtime session id of a session that takes the lock, once, so hw-history counts the coordinator's own
+    tokens (they are in no task's figure). Called under the lock's guard."""
+    sid = caller.get("agent_session")
+    path = history.default_paths()["index"].parent / history.COORDINATORS_FILE
+    recorded = read_json(path, [])
+    if not sid or any(c.get("session") == sid for c in recorded):
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(recorded + [{"session": sid, "acquired_at": now()}], indent=1) + "\n")
+
+
 def cmd_lock(args):
     """lock status | lock acquire [--take-over] | lock release"""
     sub = args[0] if args else "status"
@@ -519,6 +534,7 @@ def cmd_lock(args):
                       "or `bin/hw lock acquire --take-over` (its watcher will exit and it must step down).",
                       file=sys.stderr)
                 sys.exit(2)
+            record_coordinator(caller)
             if h and same_holder(h, caller):
                 print("you already hold the lock")
                 return
@@ -734,6 +750,7 @@ def herdr_agents():
     return {a["pane_id"]: a for a in agents}
 
 
+TOKEN_PARTS = (("in", "input"), ("out", "output"), ("cache-write", "cache_write"), ("cache-read", "cache_read"))
 STALL_MINUTES = 30          # running with no plan progress for this long → watch event
 
 
@@ -746,37 +763,86 @@ def note_session_id(conn, s, a):
     return s["claude_session_id"]
 
 
-def claude_usage(worktree, sid):
-    """Tokens a Claude Code session used, including its sub-agents and workflows, from its transcripts
-    (~/.claude/projects/<cwd>/<sid>.jsonl and <sid>/**). None if not found."""
-    if not worktree or not sid:
-        return None
-    root = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(worktree)) / sid
-    files = [root.with_suffix(".jsonl")] + sorted(root.glob("**/*.jsonl"))
-    if not files[0].exists():
-        return None
-    total, seen = {"output": 0, "input": 0, "cache_read": 0, "cache_write": 0}, set()
-    for f in files:
-        for line in f.read_text(errors="replace").splitlines():
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            m = r.get("message")
-            u = m.get("usage") if isinstance(m, dict) else None
-            if not u or (m.get("id"), r.get("requestId")) in seen:
-                continue
-            seen.add((m.get("id"), r.get("requestId")))
-            total["output"] += u.get("output_tokens") or 0
-            total["input"] += u.get("input_tokens") or 0
-            total["cache_read"] += u.get("cache_read_input_tokens") or 0
-            total["cache_write"] += u.get("cache_creation_input_tokens") or 0
-    return total
+def load_sibling(name):
+    """A bin/hw-<name> script (no .py extension) as a module."""
+    loader = SourceFileLoader(name.replace("-", "_"), str(HW_HOME / "bin" / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+history = load_sibling("hw-history")  # the one transcript reader: every token figure comes from its index
+_token_index = None
+
+
+def token_index(refresh=False):
+    """hw-history's index of every session's tokens. refresh: bring it up to date first (hw-history reads only the
+    transcripts that changed since); `status`, `task show` and the watcher do that once per run or look, everything
+    else (STATUS.md on every DB write) reads it as it is, and builds it only when there is none yet."""
+    global _token_index
+    paths = history.default_paths()
+    if not refresh and _token_index is None:
+        _token_index = history.load_index(paths["index"])
+    if refresh or _token_index is None:
+        _token_index = history.build_index(paths["db"], paths["claude_dir"], paths["opencode_db"], paths["index"])
+    return _token_index
+
+
+def session_tokens(s):
+    """The session's tokens {input, output, cache_read, cache_write} from the index, its sub-agents included; None when
+    it is not counted (no runtime session id, or no readable transcript)."""
+    entry = token_index()["sessions"].get(f"S{s['id']}") or {}
+    return entry.get("tokens") if entry.get("status") == "ok" else None
+
+
+def task_tokens(conn, tid):
+    """A task's tokens from its sessions: {"total", "by_step" (a session without a hat counts as build, as
+    running_session_word names it), "counted", "not_counted" (no runtime session id, or no readable transcript)}."""
+    total, by_step, counted, not_counted = dict.fromkeys(history.TOKEN_KEYS, 0), {}, 0, 0
+    for s in conn.execute("SELECT * FROM sessions WHERE task_id=? ORDER BY id", (tid,)):
+        u = session_tokens(s)
+        if u is None:
+            not_counted += 1
+            continue
+        counted += 1
+        step = by_step.setdefault(s["hat"] or "build", dict.fromkeys(history.TOKEN_KEYS, 0))
+        for key in history.TOKEN_KEYS:
+            step[key] += u.get(key, 0)
+            total[key] += u.get(key, 0)
+    return {"total": total, "by_step": by_step, "counted": counted, "not_counted": not_counted}
+
+
+def not_counted_note(n):
+    return f"{n} session{'s' if n != 1 else ''} not counted" if n else ""
+
+
+def tokens_part(conn, t):
+    """The digest's token part of a task line: its total so far, kept apart by kind, against its cap when it has one;
+    empty for a task with no session and no cap."""
+    tt, cap = task_tokens(conn, t["id"]), cap_note(t)
+    if not tt["counted"] and not tt["not_counted"]:
+        return f" · token cap {cap}" if cap else ""
+    figure = f"tokens {fmt_usage(tt['total'])}" if tt["counted"] else "tokens"
+    return (f" · {figure}" + (f" of {cap}" if cap and tt["counted"] else "")
+            + (f" ({not_counted_note(tt['not_counted'])})" if tt["not_counted"] else "")
+            + (f" · token cap {cap}" if cap and not tt["counted"] else ""))
+
+
+def coordinator_line():
+    """The coordinator's own use: reported apart, in no task's figure (it serves every task at once)."""
+    c = history.coordinator_tokens(token_index(), datetime.now().strftime("%Y-%m-%d"))
+    if not c["counted"]:
+        return ("Coordinator: " + (f"{not_counted_note(c['not_counted'])}" if c["not_counted"] else "no session recorded yet")
+                + " (recorded each time a session takes the lock; reported apart, in no task's figure)")
+    return (f"Coordinator: today {fmt_usage(c['day'])}; since records began {fmt_usage(c['all'])}"
+            + (f" ({not_counted_note(c['not_counted'])})" if c["not_counted"] else "")
+            + " (reported apart, in no task's figure)")
 
 
 def fmt_usage(u):
-    return (f"{u['output'] / 1e6:.2f}M output, {(u['input'] + u['cache_write']) / 1e6:.1f}M input, "
-            f"{u['cache_read'] / 1e6:.0f}M cache-read tokens")
+    """A token figure: the four kinds kept apart (they cost differently), then their total."""
+    return " · ".join([*(f"{name} {history.compact(u.get(key, 0))}" for name, key in TOKEN_PARTS),
+                       f"total {history.compact(sum(u.get(key, 0) for _, key in TOKEN_PARTS))}"])
 
 
 def task_plan_progress(conn, task_id):
@@ -809,7 +875,8 @@ def record_spend(conn, s):
     (db/spend.jsonl), when it is closed."""
     if s["external"]:
         return
-    usage = claude_usage(s["worktree"], s["claude_session_id"])
+    token_index(refresh=True)  # its last turns count too
+    usage = session_tokens(s)
     done, total = session_plan_progress(conn, s)
     started = datetime.strptime(s["created_at"], "%Y-%m-%d %H:%M")
     row = {"ts": now(), "session": s["id"], "task": s["task_id"], "repo": s["repo"],
@@ -865,7 +932,7 @@ def session_line(s, live):
     pr = f" · PR {s['pr_url']}" if s["pr_url"] else ""
     ext = " (external)" if s["external"] else ""
     rt = (f" · {s['model']}" if s["model"] else "") + (f" ({s['effort']})" if s["effort"] else "")
-    u = claude_usage(s["worktree"], s["claude_session_id"])
+    u = session_tokens(s)
     usage = f" · {fmt_usage(u)}" if u else ""
     return f"- S{s['id']}{ext} `{s['agent']}` {s['repo']} `{s['branch']}` ← `{s['base']}` · {state}{rt}{usage}{pr}"
 
@@ -924,6 +991,7 @@ def render_status(conn, live=None):
         for t in rows:
             lines.extend(task_block(t))
 
+    lines += ["## Coordinator", "", coordinator_line(), ""]
     done = conn.execute(
         "SELECT * FROM tasks WHERE status IN ('done','cancelled') ORDER BY updated_at DESC LIMIT 20").fetchall()
     lines.append("## Recently finished")
@@ -960,6 +1028,7 @@ def render_digest(conn):
                 if t["id"] not in shown]
         lines.append(f"{header}:")
         lines += [f"  {task_line(conn, t, qs)}" for t in rows] or ["  none"]
+    lines.append(coordinator_line())
     done = conn.execute("SELECT * FROM tasks WHERE status IN ('done','cancelled') ORDER BY updated_at DESC LIMIT 5")
     lines.append("Recently finished (`status --full` for more):")
     lines += [f"  T{t['id']} {t['status']} {t['updated_at']} {t['ticket'] or '-'} {t['title']}" for t in done] or ["  none"]
@@ -984,7 +1053,7 @@ def task_line(conn, t, open_questions):
     failed = [s for s in sessions if s["status"] == "failed"]  # never briefed: not work that ended
     out = (f"T{t['id']} {t['status']} {t['ticket'] or '-'} {t['title']} · waits on {waits} · "
            f"{len(running)} running/{len(finished)} finished/" + (f"{len(failed)} failed/" if failed else "")
-           + f"{len(sessions) - len(running) - len(finished) - len(failed)} closed sessions")
+           + f"{len(sessions) - len(running) - len(finished) - len(failed)} closed sessions" + tokens_part(conn, t))
     if e := conn.execute("SELECT * FROM events WHERE task_id=? ORDER BY id DESC LIMIT 1", (t["id"],)).fetchone():
         out += f" · last {e['ts']} [{e['kind']}] {(e['text'].splitlines() or [''])[0][:120]}"
     return out
@@ -1003,7 +1072,100 @@ def write_status(conn):
 
 # ---------------------------------------------------------------- commands
 
-TASK_FIELDS = ("title", "ticket", "worktype", "description", "status", "size")
+TASK_FIELDS = ("title", "ticket", "worktype", "description", "status", "size", "token_cap")
+TOKEN_CAP_FORM = re.compile(r"([0-9]+(?:\.[0-9]+)?)([kMG]?)")
+TOKEN_UNITS = {"": 1, "k": 1_000, "M": 1_000_000, "G": 1_000_000_000}
+
+
+def parse_token_cap(value):
+    """A cap as `task set` takes it (`20M`, `500k`, `2G`, `1500000`, or `off`) in tokens; None for off."""
+    if value == "off":
+        return None
+    m = TOKEN_CAP_FORM.fullmatch(value)
+    return int(float(m.group(1)) * TOKEN_UNITS[m.group(2)]) if m else None
+
+
+def cap_text(n):
+    """A cap as the user writes it: 20M, 1.5M, 500k."""
+    for unit in ("G", "M", "k"):
+        if n >= TOKEN_UNITS[unit]:
+            return f"{n / TOKEN_UNITS[unit]:g}{unit}"
+    return str(n)
+
+
+def token_caps_on():
+    """False once the user lifted the cap for every task (`configure --token-cap off`); each task's own cap holds again
+    with `configure --token-cap on`."""
+    return hwlib.settings().get("token_caps") is not False
+
+
+CAP_QUESTION = "TOKEN CAP"  # how the watcher's question about a task at its cap starts
+TOKEN_REFRESH_SECONDS = 60  # the watcher brings the token index up to date at most this often, and only while a cap holds
+
+
+def task_over_cap(conn, tid):
+    """(task, its total tokens) when the task's cap holds and its total reached it; None otherwise."""
+    t = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+    if not t or t["token_cap"] is None or not token_caps_on():
+        return None
+    tt = task_tokens(conn, tid)
+    total = sum(tt["total"].values())
+    return (t, tt["total"]) if total >= t["token_cap"] else None
+
+
+def task_over_cap_possible(conn, tid):
+    """Whether the task has a cap that holds: only then does the watcher need fresh token figures."""
+    t = conn.execute("SELECT token_cap FROM tasks WHERE id=?", (tid,)).fetchone()
+    return bool(t) and t["token_cap"] is not None and token_caps_on()
+
+
+def token_cap_hold(conn, tid):
+    """Why no session of the task may be started or prompted (it reached its token cap, which is not lifted), or None."""
+    if not (over := task_over_cap(conn, tid)):
+        return None
+    t, total = over
+    return (f"T{tid} is stopped at its token cap ({history.compact(sum(total.values()))} of {cap_text(t['token_cap'])}): "
+            f"nothing is started or prompted for it until the cap is lifted (`bin/hw task set T{tid} token_cap=off` or a "
+            "higher cap) or lifted for every task (`bin/hw configure --token-cap off`)")
+
+
+def token_cap_check(conn, s, state, alerts):
+    """The watcher's cap check for one live session: the first time the task's total reaches its cap, one question for
+    the user (once per cap value); then each session of the task seen `working` is told, once, to stop at the end of
+    its current step. Idle sessions are not prompted: the hold (token_cap_hold) keeps them idle. Returns an event or None."""
+    if not (over := task_over_cap(conn, s["task_id"])):
+        return None
+    t, total = over
+    tid, cap, event = t["id"], t["token_cap"], None
+    asked = alerts.setdefault("token_cap", {})
+    if asked.get(str(tid)) != cap:
+        asked[str(tid)] = cap
+        qid = add_question(conn, tid, None, (
+            f"{CAP_QUESTION} T{tid}: the task has used {fmt_usage(total)}, at or over its token cap of {cap_text(cap)}. "
+            "Its working sessions were told to stop at the end of their current step, and nothing new is started or "
+            f"prompted for it. To go on, lift the cap for this task (`bin/hw task set T{tid} token_cap=off`, or a higher "
+            "cap) or for every task (`bin/hw configure --token-cap off`), then answer this question with `bin/hw relay`."))
+        event = f"T{tid} · reached its token cap ({history.compact(sum(total.values()))} of {cap_text(cap)}): stopped, Q{qid} asks the user"
+    seen = alerts.setdefault(s["id"], {})
+    if state == "working" and seen.get("cap_stopped") != cap:
+        seen["cap_stopped"] = cap
+        try:
+            ok, error = prompt_worker(s["agent"], (
+                f"Your task T{tid} reached its token cap ({history.compact(sum(total.values()))} of {cap_text(cap)}). "
+                "Stop at the end of your current plan step: tick it, record where you are, and end your turn with "
+                "HW:WAITING (token cap). Do not start the next step: Herdwright tells you when to go on."))
+        except (Exception, SystemExit) as e:
+            ok, error = False, f"{type(e).__name__}: {e}"
+        log_event(conn, tid, "prompt", f"S{s['id']} told to stop at its step's end: token cap"
+                  + ("" if ok else f" (the prompt failed: {error.strip()[:200]})"))
+    return event
+
+
+def cap_note(t):
+    """How a task's cap shows: `20M`, with a note when every cap is lifted; empty without a cap."""
+    if t["token_cap"] is None:
+        return ""
+    return cap_text(t["token_cap"]) + ("" if token_caps_on() else " (lifted for every task)")
 
 
 def task_field_problem(key, value):
@@ -1012,6 +1174,9 @@ def task_field_problem(key, value):
         return f"cannot set '{key}' on a task"
     if key == "status" and value not in TASK_STATES:
         return f"status must be one of {TASK_STATES}"
+    if key == "token_cap" and value != "off" and not parse_token_cap(value):
+        return (f"token_cap is a number of tokens, all four kinds together: <n>, <n>k, <n>M or <n>G (e.g. 20M), "
+                f"or off for no cap; not '{value}'")
     if key == "size" and value not in hwlib.TASK_SIZES:
         return (f"size is {' or '.join(hwlib.TASK_SIZES)}, not '{value}': a normal task runs plan, build, qa and review; "
                 "the build of a small one writes its own plan")
@@ -1034,9 +1199,9 @@ def cmd_task(args):
                 die(problem)
         ts = now()
         cur = conn.execute(
-            "INSERT INTO tasks(title,ticket,worktype,description,status,size,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks(title,ticket,worktype,description,status,size,token_cap,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
             (kv["title"], kv.get("ticket"), kv.get("worktype"), kv.get("description"), kv.get("status", "intake"),
-             kv.get("size", hwlib.TASK_SIZES[0]), ts, ts))
+             kv.get("size", hwlib.TASK_SIZES[0]), parse_token_cap(kv.get("token_cap", "off")), ts, ts))
         log_event(conn, cur.lastrowid, "created", kv["title"])
         print(f"T{cur.lastrowid}")
     elif sub == "set":
@@ -1045,19 +1210,28 @@ def cmd_task(args):
         for k, v in kv.items():
             if problem := task_field_problem(k, v):
                 die(problem)
-            conn.execute(f"UPDATE tasks SET {k}=? WHERE id=?", (v, tid))
+            conn.execute(f"UPDATE tasks SET {k}=? WHERE id=?", (parse_token_cap(v) if k == "token_cap" else v, tid))
             log_event(conn, tid, "update", f"{k} → {v}")
         touch_task(conn, tid)
     elif sub == "show":
         tid = task_number(rest[0])
         t = get_task(conn, tid)
+        token_index(refresh=True)
         print(f"T{t['id']} · {t['ticket'] or 'no-ticket'} · {t['title']}\n"
-              f"status {t['status']} · worktype {t['worktype'] or '-'} · size {t['size'] or '-'} · created {t['created_at']}"
+              f"status {t['status']} · worktype {t['worktype'] or '-'} · size {t['size'] or '-'}"
+              + (f" · token cap {cap_note(t)}" if cap_note(t) else "") + f" · created {t['created_at']}"
               f" · updated {t['updated_at']}" + (f"\n{t['description']}" if t["description"] else ""))
         sessions = conn.execute("SELECT * FROM sessions WHERE task_id=? ORDER BY id", (tid,)).fetchall()
         live = live_agents() if any(s["status"] in ("running", "waiting_user") for s in sessions) else {}
         print("sessions:", *[session_line(s, live) + (f" · hat {s['hat']}" if s["hat"] else "")
                              + (f" · verdict {s['verdict']}" if s["verdict"] else "") for s in sessions] or ["- none"], sep="\n")
+        if sessions:
+            tt = task_tokens(conn, tid)
+            steps = sorted(tt["by_step"].items(), key=lambda kv: STEPS.index(kv[0]) if kv[0] in STEPS else len(STEPS))
+            total = fmt_usage(tt["total"]) if tt["counted"] else "none counted"
+            print("tokens by step:", *[f"  {step:<8} {fmt_usage(u)}" for step, u in steps],
+                  f"  {'total':<8} {total}" + (f" ({not_counted_note(tt['not_counted'])})" if tt["not_counted"] else ""),
+                  sep="\n")
         print("questions (whole text: q show <Q>):")
         for q in conn.execute("SELECT * FROM questions WHERE task_id=?", (tid,)):
             print(f"  Q{q['id']} [{q['status']}] {question_line(q)}")
@@ -1474,6 +1648,8 @@ def cmd_spawn(args):
     conn = db()
     require_lock()
     t = get_task(conn, tid)
+    if hold := token_cap_hold(conn, tid):
+        die(hold)
     p = project(kv["repo"])
     repo_path = expand(p["path"])
     brief = Path(kv["brief"]).resolve()
@@ -1855,6 +2031,8 @@ def prompt_problem(s, redirect):
 
 def send_prompt(conn, s, text, redirect, what):
     """The one way Herdwright prompts a worker, after `prompt_problem` finds nothing against it."""
+    if hold := token_cap_hold(conn, s["task_id"]):
+        die(hold)
     state, problem = prompt_problem(s, redirect)
     if problem:
         die(problem)
@@ -1926,7 +2104,8 @@ def cmd_relay(args):
         by_session.setdefault(q["session_id"], []).append((q, ans))
     sessions = {sid: resolve_session(conn, sid) for sid in by_session if sid is not None}
     states = {sid: prompt_problem(s, redirect=True) for sid, s in sessions.items()}  # `working` is no problem here: see below
-    if problems := [problem for _, problem in states.values() if problem]:
+    holds = {hold for q, _ in answers if q["task_id"] and (hold := token_cap_hold(conn, q["task_id"]))}
+    if problems := [problem for _, problem in states.values() if problem] + sorted(holds):
         die("; ".join(problems) + ". Nothing was sent and nothing recorded.")
     recorded, left = [], []
     for sid, pairs in by_session.items():  # a session's record follows its own prompt: a later failure cannot undo or repeat it
@@ -1951,7 +2130,23 @@ def cmd_relay(args):
                         "or the watcher prompts it once it is idle")
         conn.commit()
         write_status(conn)
+    for q, ans in answers:  # the cap question is the task's, not one session's: every session it stopped goes on
+        if q["question"].startswith(CAP_QUESTION) and not q["session_id"]:
+            left += resume_after_cap(conn, q, ans)
     print("\n".join(["recorded " + ", ".join(recorded), *left]))
+
+
+def resume_after_cap(conn, q, ans):
+    """Prompt each live session of the task, except a working one, with the answer to its cap question. Returns what was
+    not prompted, and why."""
+    skipped = []
+    for s in conn.execute("SELECT * FROM sessions WHERE task_id=? AND status IN ('running','waiting_user') ORDER BY id", (q["task_id"],)):
+        state, problem = prompt_problem(s, redirect=False)
+        if problem:
+            skipped.append(f"S{s['id']} not prompted with Q{q['id']}: {problem}")
+            continue
+        send_prompt(conn, s, hwlib.answer_line(q, ans) + "\nContinue.", False, f"relay: Q{q['id']} (token cap)")
+    return skipped
 
 
 def cmd_relay_post(args):
@@ -2447,6 +2642,7 @@ def record_block(conn, s, block, again=()):
         else:
             conn.execute("UPDATE tasks SET status='pr_open' WHERE id=? AND status IN ('active','waiting_user','in_review')", (tid,))
     out.append(f"QA: {qa or '(missing)'}")
+    out.append(done_tokens_line(conn, s))
     if problem := hwlib.session_plan_problem(s):
         out.append(f"DONE with an incomplete plan: {problem}; send it back to finish the plan before review or QA")
     elif s["hat"] == hwlib.PLAN_HAT:
@@ -2463,6 +2659,16 @@ def record_block(conn, s, block, again=()):
         out.append(f"T{tid} closed: an analyst or review task is done once it reports")
     touch_task(conn, tid)
     return "\n".join(out)
+
+
+def done_tokens_line(conn, s):
+    """What the task has cost so far and what this session cost, for the DONE event."""
+    token_index(refresh=True)  # the session's last turns count too
+    tt, mine = task_tokens(conn, s["task_id"]), session_tokens(s)
+    task = fmt_usage(tt["total"]) if tt["counted"] else "none counted"
+    return (f"Tokens: task T{s['task_id']} so far {task}"
+            + (f" ({not_counted_note(tt['not_counted'])})" if tt["not_counted"] else "")
+            + f"; this session {fmt_usage(mine) if mine else 'not counted'}")
 
 
 def closes_on_done(conn, tid):
@@ -2600,7 +2806,7 @@ def deliver_answers(conn, s, seq, alerts):
     failed (herdr refusing ends `prompt_worker` with `die`): the claim is given back at once, so the answers stay
     recorded and unread, and are not tried again until the worker's state changes."""
     seen = alerts.setdefault(s["id"], {})
-    if seen.get("answers_failed") == seq:
+    if seen.get("answers_failed") == seq or token_cap_hold(conn, s["task_id"]):
         return None
     taken = hwlib.take_answers(conn, s["id"], now())
     if not taken:
@@ -2855,6 +3061,7 @@ def cmd_watch(args):
     first = saved is None
     alerts_path = WATCH_STATE_PATH.with_name("watch-alerts.json")
     alerts = {int(k) if k.isdigit() else k: v for k, v in read_json(alerts_path, {}).items()}  # health alerts already reported, kept across runs
+    token_refreshed = -TOKEN_REFRESH_SECONDS
     while True:
         if not holds_lock():
             h = read_lock()
@@ -2874,6 +3081,10 @@ def cmd_watch(args):
             open_prs = conn.execute(OPEN_PRS).fetchall()
             tracked = bool(sessions or open_prs)
             live = live_agents()
+            if time.monotonic() - token_refreshed >= TOKEN_REFRESH_SECONDS and any(
+                    task_over_cap_possible(conn, s["task_id"]) for s in sessions):
+                token_index(refresh=True)
+                token_refreshed = time.monotonic()
             for s in sessions:
                 a = live.get(s["pane_id"])
                 state = a["agent_status"] if a else "gone"
@@ -3022,7 +3233,7 @@ def hw_cli(args):
 
 def health_events(conn, s, a, state, alerts):
     """Deterministic checks the watcher runs on every live session: no plan progress (while working, or idle waiting
-    on its own run: HW:WAITING), token use, long blocks."""
+    on its own run: HW:WAITING), the task's token cap (token_cap_check), long blocks."""
     out, seen = [], alerts.setdefault(s["id"], {})
     tag = f"S{s['id']} T{s['task_id']} {s['agent']}"
     now = datetime.now()
@@ -3047,6 +3258,8 @@ def health_events(conn, s, a, state, alerts):
         seen.pop("blocked_since", None)
         seen.pop("block_reminded", None)
     note_session_id(conn, s, a)  # the transcript's id, kept so the spend ledger can find it after the session closes
+    if line := token_cap_check(conn, s, state, alerts):
+        out.append(f"{tag} · {line}")
     return out
 
 
@@ -3322,6 +3535,7 @@ def cmd_status(args):
         print("\n".join(render_brief(conn)))
         return
     full = "--full" in args
+    token_index(refresh=True)
     text = render_status(conn) if full or holds_lock() else None
     if holds_lock():
         STATUS_PATH.write_text(text)
@@ -3578,6 +3792,7 @@ def cmd_runtime(args):
 
 CONFIGURE_KEYS = ("model", "effort", "variant", "max-sessions")
 PLAN_APPROVAL = {"on": True, "off": None}
+TOKEN_CAPS = {"on": None, "off": False}  # settings.json `token_caps`: off lifts every task's cap; on holds each again
 COORDINATOR_NOTE = ("the coordinator's own choice holds from its next start: a session that is running keeps its model, "
                     "which only you can change there (Claude Code: /model; OpenCode: its model picker)")
 
@@ -3599,6 +3814,8 @@ def configure_report(runtime):
     lines.append("max sessions  " + (f"{cap} open {RUNTIME_NAMES[runtime]} sessions at once, Herdwright's and yours included" if cap is not None else "not set: no limit"))
     if hwlib.plan_approval():
         lines.append("plan approval on: a build starts only after you approved its plan")
+    if not token_caps_on():
+        lines.append("token caps    lifted for every task (`--token-cap on` holds each task's own cap again)")
     return lines + [f"stored in     {path}"]
 
 
@@ -3616,7 +3833,7 @@ def store_step(runtime, step, values):
 
 def cmd_configure(args):
     """configure [--model <model>] [--effort <effort> | --variant <variant>] [--max-sessions <n>] [--step <step>]
-    [--plan-approval on|off] [--clear <key>]…
+    [--plan-approval on|off] [--token-cap on|off] [--clear <key>]…
     — show, set or clear what the user chose for the sessions Herdwright starts: the model, its effort (Claude Code)
     or variant (OpenCode), and how many sessions may be open at once. Herdwright ships no model, effort or variant:
     what is not set is not passed, so Claude Code's own default applies; OpenCode needs a model, which `coordinator`
@@ -3626,15 +3843,17 @@ def cmd_configure(args):
     coordinator's own choice holds from its next start (Claude Code: also written to .claude/settings.local.json in
     Herdwright's home, which `claude` reads; without one it runs the model you start it with). --plan-approval on
     makes every build wait for the user's approval of its plan (`plan approve`); off, the default, for Herdwright's
-    check alone. --clear <key> (model, effort, variant, max-sessions) removes a choice. Prints what now holds."""
+    check alone. --token-cap off lifts every task's token cap (`task set T<id> token_cap=`) at once; on, the default,
+    holds each task's own cap again. --clear <key> (model, effort, variant, max-sessions) removes a choice. Prints
+    what now holds."""
     runtime = install_runtime()
     path, keys = MODEL_CONFIG[runtime]
-    values, step, approval = {}, None, None
+    values, step, approval, caps = {}, None, None, None
     while args:
         flag = args.pop(0)
         value = args.pop(0) if args else None
         key = flag[2:] if flag.startswith("--") else None
-        if value is None or key not in (*CONFIGURE_KEYS, "clear", "step", "plan-approval"):
+        if value is None or key not in (*CONFIGURE_KEYS, "clear", "step", "plan-approval", "token-cap"):
             die(cmd_configure.__doc__.split(" — ")[0].replace("configure", "usage: hw configure", 1))
         if key == "step":
             if value not in STEPS:
@@ -3647,6 +3866,11 @@ def cmd_configure(args):
             if value not in PLAN_APPROVAL:
                 die(f"--plan-approval takes on or off, not '{value}'")
             approval = value
+            continue
+        if key == "token-cap":
+            if value not in TOKEN_CAPS:
+                die(f"--token-cap takes on or off, not '{value}'")
+            caps = value
             continue
         if key == "clear" and value not in CONFIGURE_KEYS:
             die(f"--clear takes one of {', '.join(CONFIGURE_KEYS)}, not '{value}'")
@@ -3669,15 +3893,19 @@ def cmd_configure(args):
         die("--max-sessions counts every session: it is not a step's (leave --step out)")
     if step and not values and approval:
         die("--plan-approval holds for every build: it is not a step's (leave --step out)")
+    if step and caps:
+        die("--token-cap holds for every task: it is not a step's (leave --step out)")
     if step and not values:
         die(f"--step {step} needs what to set or clear for it: --{', --'.join(keys)} or --clear <key>")
     if runtime == "claude" and step == COORDINATOR and values.get("effort") == SESSION_ONLY_EFFORT:
         die(f"Claude Code keeps the effort '{SESSION_ONLY_EFFORT}' for one session only, never as a setting: "
             f"start the coordinator with `claude --effort {SESSION_ONLY_EFFORT}`, or set a lower one here")
-    if values or approval:
+    if values or approval or caps:
         require_profile()
     if approval:
         store_config(PROFILE_DIR / "config" / "settings.json", {"plan_approval": PLAN_APPROVAL[approval]})
+    if caps:
+        store_config(PROFILE_DIR / "config" / "settings.json", {"token_caps": TOKEN_CAPS[caps]})
     if step:
         if runtime == "opencode" and "model" not in values and "variant" in values and not step_choice(runtime, step).get("model"):
             die(NO_OPENCODE_MODEL)
@@ -3791,9 +4019,11 @@ def cmd_start(args, from_hook=False):
 def cmd_help(args):
     print(__doc__)
     print("""Commands
-  task add title=... [ticket=] [worktype=] [description=] [status=] [size=normal|small]
-  task set <T> key=value...          (title ticket worktype description status size); size: a normal task runs
-                                     plan, build, qa, review; the build of a small one writes its own plan
+  task add title=... [ticket=] [worktype=] [description=] [status=] [size=normal|small] [token_cap=]
+  task set <T> key=value...          (title ticket worktype description status size token_cap); size: a normal task
+                                     runs plan, build, qa, review; the build of a small one writes its own plan.
+                                     token_cap=<n>|<n>k|<n>M|<n>G|off: tokens (all four kinds) the task may use; at
+                                     the cap the watcher stops its workers at their step's end and asks the user
   plan check <T> [repo=<repo>] [ok]  the task's plan, read mechanically, with its test sections to compare with the
                                      brief; `ok` records Herdwright's check: a build of a normal task waits for it
   plan approve <T> [repo=<repo>] "<words>"   the user's approval of the plan, needed only when they switched it on
@@ -3858,13 +4088,15 @@ def cmd_help(args):
   runtime [--choose [claude|opencode]]
                                      the runtime this install uses (`runtime` in config/settings.json); --choose
                                      (hw-setup) stores it, asking in a terminal when both or neither are installed
-  configure [--step S] [--model M] [--effort E | --variant V] [--max-sessions N] [--plan-approval on|off] [--clear <key>]…
+  configure [--step S] [--model M] [--effort E | --variant V] [--max-sessions N] [--plan-approval on|off]
+            [--token-cap on|off] [--clear <key>]…
                                      show, set or clear the model, its effort (Claude Code) or variant (OpenCode) and
                                      the number of sessions open at once. Nothing is shipped: what is not set is
                                      not passed (Claude Code's own default applies; OpenCode needs a model).
                                      --step plan|build|qa|review|coordinator: that step's own model and effort or
                                      variant (the coordinator's from its next start). --plan-approval on: a build
-                                     waits for the user's approval of its plan
+                                     waits for the user's approval of its plan. --token-cap off: every task's
+                                     token cap lifted at once; on: each task's own cap holds again
   name [--set <name> | --ask]        what the assistant is called (`assistant_name` in config/settings.json;
                                      "Herdwright" when it is not set); --ask (hw-setup) asks for it in a terminal
   paths                              (Herdwright home, profile dir, DB/STATUS/config/briefs locations)

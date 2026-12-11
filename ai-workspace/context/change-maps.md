@@ -19,6 +19,13 @@ cmd_tick, main` — lint after a tick; `bin/hw: plan_shown` — what `bin/hw pla
 Find all: `grep -rn "plan_lint\|plan_check_problems\|is_aidlc_plan" bin`
 Checked by: `tests/test_hw_plan.py`, `tests/test_hw_aidlc.py: PlanShapeTests`
 
+## Token cap hold
+Rule: a task at its token cap (cap set, caps not lifted, total reached) gets no new session and no prompt.
+Lives in: `bin/hw: token_cap_hold` — the rule; `cmd_spawn`, `send_prompt`, `deliver_answers`, `cmd_relay` — each
+refuses or skips a held task; `token_cap_check` — the watcher's question and stop prompt, once per crossing (a new cap, a cap holding again after a lift, or its question answered).
+Find all: `grep -n "token_cap_hold\|task_over_cap" bin/hw`
+Checked by: `tests/test_hw_tokens.py`
+
 ## The coordinator's always-loaded context
 Rule: the coordinator, and no worker, gets `manual.md`, `profile.md` and `lessons.md` at every session start; together
 they have a word budget. `AGENTS.md` is not among them: it is the repo file, under maintain-context's own budget.

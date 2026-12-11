@@ -10,4 +10,7 @@
 | finish | the end of a hat session: checks the plan, records a verdict | `finish` | `bin/lib/hwemployee.py` |
 | verdict | a review's or QA's result: `clean` or `blockers` | `VERDICTS` | `bin/lib/hwemployee.py` |
 | core / profile | shared code on `main` / one user's data, never on `main` | `PROFILE_ENTRY`, `core_tree` | `bin/lib/hwlib.py` |
+| token figure | a session's, step's or task's tokens: input, output, cache-write, cache-read kept apart, then the total | `fmt_usage`, `TOKEN_PARTS`, `session_tokens`, `task_tokens` | `bin/hw`, `bin/hw-history` (the one transcript reader and its index) |
+| token cap | tokens (all four kinds) a task may use before the watcher stops it and asks the user; per task, off until set, liftable for one or every task | `tasks.token_cap`, `token_caps` (settings), `token_cap_check`, `token_cap_hold` | `bin/hw` |
+| coordinator use | the coordinator session's own tokens, reported apart from every task | `coordinators.json`, `C<n>` index entries, `coordinator_tokens`, `coordinator_line` | `bin/hw-history`, `bin/hw: record_coordinator` |
 | left out (core sync) | paths the core sync never carries to `main` but that do not stop it: change folders; a commit is picked without them | `LEFT_OUT`, `is_left_out`, `strip_left_out` | `bin/hw-core-sync` |

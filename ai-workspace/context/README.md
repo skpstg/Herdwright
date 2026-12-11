@@ -14,7 +14,8 @@ Everything the coordinator does by rule is a script in `bin/`; the model is used
 ## Codemap
 | Module | Path | Purpose | Depends on | Entry point |
 |---|---|---|---|---|
-| hw | `bin/hw` | task DB, spawn, watch, relay, close, plan check | hwconductor, hwdeny, hwemployee, hwgates, hwlib, hwpr | `bin/hw help` |
+| hw | `bin/hw` | task DB, spawn, watch, relay, close, plan check, token figures and cap | hw-history, hwconductor, hwdeny, hwemployee, hwgates, hwlib, hwpr | `bin/hw help` |
+| hw-history | `bin/hw-history` | the one transcript reader: an incremental index of each session's tokens, tools and commands, the coordinator's use; `bin/hw` loads it as a module (`load_sibling`) | hwlib | `hw-history --help` |
 | hw-employee | `bin/hw-employee`, `bin/lib/hwemployee.py` | a hat session's skills and `finish` | hwlib | `hw-employee --help` |
 | hw-deny | `bin/hw-deny`, `bin/lib/hwdeny.py` | a hat's deny policy as a PreToolUse hook or OpenCode plugin | hwgates, hwlib, hwshell | hook |
 | hw-pretool | `bin/hw-pretool` | keeps the coordinator from doing the work itself | hwdeny, hwlib, hwshell | hook |
