@@ -1130,25 +1130,29 @@ def token_cap_hold(conn, tid):
 
 
 def token_cap_check(conn, s, state, alerts):
-    """The watcher's cap check for one live session: the first time the task's total reaches its cap, one question for
-    the user (once per cap value); then each session of the task seen `working` is told, once, to stop at the end of
-    its current step. Idle sessions are not prompted: the hold (token_cap_hold) keeps them idle. Returns an event or None."""
+    """The watcher's cap check for one live session: each time the task's total crosses its cap, one question for the
+    user; then each session of the task seen `working` is told, once per crossing, to stop at the end of its current
+    step. A new cap value, or a cap that holds again after it was lifted or its question answered, is a new crossing.
+    Idle sessions are not prompted: the hold (token_cap_hold) keeps them idle. Returns an event or None."""
+    asked = alerts.setdefault("token_cap", {})
     if not (over := task_over_cap(conn, s["task_id"])):
+        asked.pop(str(s["task_id"]), None)
         return None
     t, total = over
     tid, cap, event = t["id"], t["token_cap"], None
-    asked = alerts.setdefault("token_cap", {})
-    if asked.get(str(tid)) != cap:
-        asked[str(tid)] = cap
+    cap_was, qid = asked.get(str(tid)) or [None, None]
+    still_open = qid and conn.execute("SELECT 1 FROM questions WHERE id=? AND status='open'", (qid,)).fetchone()
+    if cap_was != cap or not still_open:  # a new cap, or its question answered while the cap holds: a new crossing
         qid = add_question(conn, tid, None, (
             f"{CAP_QUESTION} T{tid}: the task has used {fmt_usage(total)}, at or over its token cap of {cap_text(cap)}. "
             "Its working sessions were told to stop at the end of their current step, and nothing new is started or "
             f"prompted for it. To go on, lift the cap for this task (`bin/hw task set T{tid} token_cap=off`, or a higher "
             "cap) or for every task (`bin/hw configure --token-cap off`), then answer this question with `bin/hw relay`."))
+        asked[str(tid)] = [cap, qid]  # the crossing: its cap and its question
         event = f"T{tid} · reached its token cap ({history.compact(sum(total.values()))} of {cap_text(cap)}): stopped, Q{qid} asks the user"
     seen = alerts.setdefault(s["id"], {})
-    if state == "working" and seen.get("cap_stopped") != cap:
-        seen["cap_stopped"] = cap
+    if state == "working" and seen.get("cap_stopped") != asked[str(tid)]:
+        seen["cap_stopped"] = asked[str(tid)]
         try:
             ok, error = prompt_worker(s["agent"], (
                 f"Your task T{tid} reached its token cap ({history.compact(sum(total.values()))} of {cap_text(cap)}). "

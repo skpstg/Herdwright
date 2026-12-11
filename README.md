@@ -296,7 +296,8 @@ runtimes' transcripts, which reads a transcript again only when it changed. No f
   asks you once, tells the task's working sessions to stop at the end of their current step, and starts or prompts
   nothing more for it. Lift it for that task (`token_cap=off`, or a higher cap) or for every task
   (`bin/hw configure --token-cap off`; `on` holds each task's cap again), then answer the question: its sessions go on.
-  <!-- test: test_hw_tokens.py::TokenTests.test_a_token_cap_can_be_set_and_is_shown; test_hw_tokens.py::TokenTests.test_a_bad_token_cap_is_refused; test_hw_tokens.py::TokenTests.test_no_cap_raises_no_event; test_hw_tokens.py::TokenTests.test_reaching_the_cap_stops_the_workers_and_asks_once; test_hw_tokens.py::TokenTests.test_a_task_stopped_at_its_cap_starts_and_prompts_nothing; test_hw_tokens.py::TokenTests.test_lifting_one_tasks_cap_resumes_it; test_hw_tokens.py::TokenTests.test_lifting_the_cap_for_every_task -->
+  A cap that holds again later is reached again: you are asked again and its working sessions told to stop again.
+  <!-- test: test_hw_tokens.py::TokenTests.test_a_cap_that_holds_again_after_lifting_for_every_task_asks_again; test_hw_tokens.py::TokenTests.test_the_same_cap_set_again_after_lifting_asks_again; test_hw_tokens.py::TokenTests.test_a_cap_lifted_and_set_again_between_two_looks_asks_again; test_hw_tokens.py::TokenTests.test_a_token_cap_can_be_set_and_is_shown; test_hw_tokens.py::TokenTests.test_a_bad_token_cap_is_refused; test_hw_tokens.py::TokenTests.test_no_cap_raises_no_event; test_hw_tokens.py::TokenTests.test_reaching_the_cap_stops_the_workers_and_asks_once; test_hw_tokens.py::TokenTests.test_a_task_stopped_at_its_cap_starts_and_prompts_nothing; test_hw_tokens.py::TokenTests.test_lifting_one_tasks_cap_resumes_it; test_hw_tokens.py::TokenTests.test_lifting_the_cap_for_every_task -->
 
 ## What the guards are, and what they are not
 

@@ -393,6 +393,45 @@ class TokenTests(unittest.TestCase):
         self.assertIsNotNone(self.z.token_cap_hold(self.conn, t))
         self.assertIsNone(self.z.token_cap_hold(self.conn, other))
 
+    def assert_asked_again(self, t, working, idle):
+        prompts = []
+        events = self.watch_pass([working, idle], prompts)
+        self.assertIsNotNone(self.z.token_cap_hold(self.conn, t))
+        self.assertEqual(len(self.cap_questions(t)), 2)
+        self.assertEqual(len([e for e in events if "token cap" in e]), 1)
+        self.assertEqual([agent for agent, _ in prompts], [working["agent"]])
+
+    def test_a_cap_that_holds_again_after_lifting_for_every_task_asks_again(self):
+        self.alerts = {}
+        (self.root / "config").mkdir(exist_ok=True)
+        (self.root / "config" / "settings.json").write_text(json.dumps({"runtime": "claude"}))
+        t, working, idle = self.capped_task()
+        self.watch_pass([working, idle], [])
+        self.z.cmd_configure(["--token-cap", "off"])
+        self.relay_cap_answer(t)
+        self.watch_pass([working, idle], [])
+        self.z.cmd_configure(["--token-cap", "on"])
+        self.assert_asked_again(t, working, idle)
+
+    def test_the_same_cap_set_again_after_lifting_asks_again(self):
+        self.alerts = {}
+        t, working, idle = self.capped_task()
+        self.watch_pass([working, idle], [])
+        self.set_task(t, "token_cap=off")
+        self.relay_cap_answer(t)
+        self.watch_pass([working, idle], [])
+        self.set_task(t, "token_cap=1M")
+        self.assert_asked_again(t, working, idle)
+
+    def test_a_cap_lifted_and_set_again_between_two_looks_asks_again(self):
+        self.alerts = {}
+        t, working, idle = self.capped_task()
+        self.watch_pass([working, idle], [])
+        self.set_task(t, "token_cap=off")
+        self.relay_cap_answer(t)  # answered: that crossing is over, even though the watcher never saw the cap lifted
+        self.set_task(t, "token_cap=1M")
+        self.assert_asked_again(t, working, idle)
+
     # --- the report costs nothing itself
 
     def test_status_reads_each_transcript_at_most_once(self):
