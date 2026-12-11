@@ -62,7 +62,8 @@ def duplicates(files):
                 continue
             first = next((k for k in kept if overlap(k.words, line.words) >= OVERLAP), None)
             if first and editable:
-                items.append(item("duplicate", [line], f"repeats {first.where}: {first.text.strip()}"))
+                items.append(item("duplicate", [line], f"repeats {first.where}: {first.text.strip()}")
+                             | {"keeps": [first.file, first.number]})
             else:
                 kept.append(line)
     return items
@@ -117,15 +118,27 @@ def stale(files, today):
 
 def proposals(files, home, today, always):
     """The items, numbered by their place: duplicates, then enforced lines, then stale facts. A line already in an
-    earlier item is not proposed again. files: [(name, text, editable)] in the rank order of keeping; always: the names
-    of the always-loaded files."""
+    earlier duplicate or enforced item is not proposed again; stale items are rewritten by hand, never applied, so they
+    are all shown (addendum-2). files: [(name, text, editable)] in the rank order of keeping; always: the names of the
+    always-loaded files."""
     taken, items = set(), []
-    for found in duplicates(files) + enforced(files, home, always) + stale(files, today):
+    for found in duplicates(files) + enforced(files, home, always):
         lines = {(found["file"], n) for n, _ in found["lines"]}
         if not lines & taken:
             taken |= lines
             items.append(found)
-    return items
+    return items + stale(files, today)
+
+
+def drops_every_copy(chosen):
+    """(duplicate's number, other's number, file:line) when one chosen item drops the line a chosen duplicate keeps,
+    so applying both would delete the content entirely (addendum-2); else None. chosen: [(number, item)]."""
+    dropped = {(it["file"], n): number for number, it in chosen for n, _ in it["lines"]}
+    for number, it in chosen:
+        other = dropped.get(tuple(it.get("keeps", ())))
+        if other:
+            return number, other, "{}:{}".format(*it["keeps"])
+    return None
 
 
 def drop(text, lines):

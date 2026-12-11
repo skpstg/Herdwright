@@ -3398,6 +3398,7 @@ def cmd_hook(args):
 
 
 CONTEXT_BUDGET_WORDS = 2500
+TIDY_SUGGEST_SHARE = 0.9  # from this share of the budget the budget line names `bin/hw tidy` (T352)
 
 
 def manual_file():
@@ -3500,7 +3501,7 @@ def context_line():
                 "skill that loads when needed (`learn` skill); don't grow these files")
     else:
         line = f"context: {total} of {budget} words always loaded ({detail})"
-    return line + ("; `bin/hw tidy` proposes what to prune" if total * 10 >= budget * 9 else "")
+    return line + ("; `bin/hw tidy` proposes what to prune" if total >= budget * TIDY_SUGGEST_SHARE else "")
 
 
 def cmd_doctor(args):
@@ -3548,11 +3549,12 @@ def cmd_tidy(args, today=None):
     proposal.parent.mkdir(parents=True, exist_ok=True)
     proposal.write_text(json.dumps(items, indent=1))
     for n, it in enumerate(items, 1):
-        print(f"{n}. {it['kind']} · {it['file']} · saves {it['words']} words")
+        size = "review by hand" if it["kind"] == "stale" else f"saves {it['words']} words"
+        print(f"{n}. {it['kind']} · {it['file']} · {size}")
         for number, text in it["lines"]:
             print(f"   - {it['file']}:{number}  {text}")
         print(f"   why: {it['reason']}")
-    saved = sum(it["words"] for it in items if it["file"] in always)
+    saved = sum(it["words"] for it in items if it["file"] in always and it["kind"] != "stale")
     print(f"\n{saved} always-loaded words saved if every item were taken ({context_line()})")
     print("nothing is changed until you run `bin/hw tidy apply <n> ...`")
 
@@ -3568,6 +3570,12 @@ def tidy_apply(numbers):
         if not n.isdigit() or not 1 <= int(n) <= len(items):
             die(f"no item {n}: the proposal has items 1-{len(items)}")
     chosen = [(int(n), items[int(n) - 1]) for n in dict.fromkeys(numbers)]
+    for n, it in chosen:
+        if it["kind"] == "stale":
+            die(f"item {n} is stale: rewrite it by hand, it may hold text that is still true")
+    both = hwtidy.drops_every_copy(chosen)
+    if both:
+        die("items {} and {} together drop every copy of {}: apply one of them".format(*sorted(both[:2]), both[2]))
     lines = {}  # each file's lines to drop, every item checked before any file is written
     for n, it in chosen:
         path = PROFILE_DIR / it["file"]
@@ -4194,7 +4202,8 @@ def cmd_help(args):
   tidy | tidy apply <n> ...          numbered proposals to drop duplicate lines, always-loaded lines citing a
                                      Herdwright file or test and stale "as of" facts from profile.md, lessons.md
                                      and knowledge/; changes nothing. apply: drops only the items named,
-                                     refused if a file changed since the proposal
+                                     refused if a file changed since the proposal, for a stale item (rewrite
+                                     it by hand) and for two items that drop every copy of a line
   status [--full | --brief]          one line per open task and the open questions' first lines; --full: every
                                      session, plan and event (as STATUS.md, which the lock holder regenerates);
                                      --brief: only what needs attention

@@ -212,7 +212,8 @@ class TidyTests(unittest.TestCase):
         self.assertEqual(len(self.items(out)), 3)
 
     def test_apply_drops_only_the_named_items(self):
-        self.three_items()
+        self.write("lessons.md", f"# Lessons\n- {LONG}\n- {LONG}\n- {OTHER}\n- {OTHER}\n- Merges wait: `bin/hw-x` checks it.\n")
+        self.tidy()
         out, code = self.tidy("apply", "1", "3")
         self.assertEqual(code, 0)
         self.assertEqual(self.read("lessons.md"), f"# Lessons\n- {LONG}\n- {OTHER}\n- {OTHER}\n")
@@ -251,6 +252,42 @@ class TidyTests(unittest.TestCase):
         out, code = self.tidy("apply", "1")
         self.assertEqual(code, 1)
         self.assertIn("no proposal: run `bin/hw tidy` first", out)
+
+    # Addendum 2: stale items are for a hand rewrite; no pair of items deletes content
+
+    def test_a_stale_item_is_listed_for_review_by_hand(self):
+        self.write("knowledge/a.md", "- Ann reviews (as of 2026-10-01).\n")
+        out, _ = self.tidy()
+        self.assertIn("1. stale · knowledge/a.md · review by hand", out)
+
+    def test_apply_refuses_a_stale_item_and_changes_nothing(self):
+        self.three_items()
+        before = self.snapshot()
+        out, code = self.tidy("apply", "1", "3")
+        self.assertEqual(code, 1)
+        self.assertIn("item 3 is stale: rewrite it by hand", out)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_stale_section_is_proposed_even_when_a_line_of_it_is_a_duplicate(self):
+        self.write("profile.md", f"# Profile\n- {LONG}\n")
+        self.write("knowledge/people.md", f"## Reviewers (as of 2026-10-01)\n- {LONG}\n- Ann, Bo\n")
+        out, _ = self.tidy()
+        self.assertEqual(self.items(out), [
+            ("duplicate", "knowledge/people.md", ["knowledge/people.md:2"]),
+            ("stale", "knowledge/people.md", ["knowledge/people.md:1", "knowledge/people.md:2", "knowledge/people.md:3"])])
+
+    def test_apply_refuses_a_duplicate_with_an_item_that_drops_its_original(self):
+        self.write("lessons.md", f"# Lessons\n- {LONG}: `bin/hw-x` checks it.\n- {LONG}: `bin/hw-x` checks it now.\n")
+        out, _ = self.tidy()
+        self.assertEqual(self.items(out), [("duplicate", "lessons.md", ["lessons.md:3"]),
+                                           ("enforced", "lessons.md", ["lessons.md:2"])])
+        before = self.snapshot()
+        out, code = self.tidy("apply", "1", "2")
+        self.assertEqual(code, 1)
+        self.assertIn("items 1 and 2 together drop every copy of lessons.md:2", out)
+        self.assertEqual(self.snapshot(), before)
+        out, code = self.tidy("apply", "1")  # either one alone still applies
+        self.assertEqual(code, 0)
 
     # Story: the budget line points to tidy
 
