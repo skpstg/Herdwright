@@ -212,7 +212,7 @@ class KitTests(CoordinatorCase):
         self.assertEqual(kit["record"], self.record)
         config = json.loads((kit["config_dir"] / "opencode.json").read_text())
         self.assertEqual((config["model"], config["agents"]), ("acme/m-1", {"build": {"model": "acme/m-1#minimal"}}))
-        self.assertEqual(config["instructions"], [str(self.profile / "profile.md"), str(self.profile / "lessons.md")])
+        self.assertEqual(config["instructions"], [str(HOME / "manual.md"), str(self.profile / "profile.md"), str(self.profile / "lessons.md")])
         rules = config["permissions"]
         self.assertTrue(all(r["action"] == "shell" and r["effect"] == "allow" for r in rules), rules)
         allowed = [r["resource"] for r in rules]
@@ -539,7 +539,51 @@ class StartTests(CoordinatorCase):
         commands = [h["command"] for group in hooks for h in group["hooks"]]
         self.assertTrue(all("matcher" not in group for group in hooks))  # every kind of start: new, resumed, cleared, compacted
         base = '"$CLAUDE_PROJECT_DIR"/bin/hw hook session-start'
-        self.assertEqual(commands, [base, *(f"{base} {n}" for n in range(1, len(self.z.start_reading()) + 1))])
+        self.assertEqual(commands, [base, *(f"{base} manual {n}" for n in range(1, len(self.z.manual_parts()) + 1)),
+                                    *(f"{base} {n}" for n in range(1, len(self.z.start_reading()) + 1))])
+
+    def test_every_manual_part_fits_one_hook_output(self):
+        """Claude Code hands the model one hook's output whole only below its limit, and the manual is over it: it is
+        printed in parts, each whole `## ` sections, that join back to the file."""
+        parts = self.z.manual_parts()
+        self.assertEqual("".join(parts), (HOME / "manual.md").read_text())
+        self.assertTrue(all(p.startswith(("# ", "## ")) for p in parts), [p[:40] for p in parts])
+        for n in range(1, len(parts) + 1):
+            self.assertLess(len(self.z.manual_part_text(n)) + 1, self.z.HOOK_OUTPUT_CAP, n)  # + the line's end
+
+    def test_the_session_start_hook_prints_the_whole_manual_for_every_start_source(self):
+        """No matcher on the hook: new, resumed, cleared and compacted sessions all get every part."""
+        self.settings({"runtime": "claude"})
+        manual = (HOME / "manual.md").read_text()
+        for source in ("startup", "resume", "clear", "compact"):
+            printed = []
+            for n in range(1, len(self.z.manual_parts()) + 1):
+                self.start(env=self.CLAUDE, hook=["manual", str(n)], said={"source": source})
+                out = self.output.getvalue()
+                self.assertLess(len(out), self.z.HOOK_OUTPUT_CAP, (source, n))
+                self.assertTrue(out.startswith(f"Start-of-session file {HOME / 'manual.md'} (part {n} of "), out[:200])
+                printed.append(out.split(":\n\n", 1)[1][:-1])  # after the header, without print's line end
+            self.assertEqual("".join(printed), manual, source)
+        (self.profile / "profile.md").unlink()  # a new user, before onboarding, still gets the manual
+        self.start(env=self.CLAUDE, hook=["manual", "1"])
+        self.assertIn("# Herdwright — operating manual", self.output.getvalue())
+
+    def test_a_worker_session_gets_no_manual_from_hook_or_claude_md(self):
+        self.settings({"runtime": "claude"})
+        for hook in (["manual", "1"], ["manual", "2"]):
+            self.start(env=self.CLAUDE | {"HW_SESSION": "S3"}, hook=hook)
+            self.assertEqual(self.output.getvalue(), "")
+        first = (HOME / "manual.md").read_text().splitlines()[0]
+        loaded, todo = set(), [HOME / "CLAUDE.md"]
+        while todo:  # CLAUDE.md and every file it imports, as Claude Code loads them in a worktree of this repo
+            path = todo.pop()
+            if path in loaded or not path.exists():
+                continue
+            loaded.add(path)
+            text = path.read_text()
+            self.assertNotIn(first, text, path)
+            todo += [(path.parent / m).resolve() for m in re.findall(r"(?m)^@(\S+)", text)]
+        self.assertIn(HOME / "AGENTS.md", loaded)
 
 
 class WakeTests(CoordinatorCase):

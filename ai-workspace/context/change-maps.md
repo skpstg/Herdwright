@@ -18,3 +18,13 @@ Lives in: `bin/lib/hwlib.py: plan_check_problems, aidlc_plan_problems, plan_lint
 cmd_tick, main` — lint after a tick; `bin/hw: plan_shown` — what `bin/hw plan check` prints.
 Find all: `grep -rn "plan_lint\|plan_check_problems\|is_aidlc_plan" bin`
 Checked by: `tests/test_hw_plan.py`, `tests/test_hw_aidlc.py: PlanShapeTests`
+
+## The coordinator's always-loaded context
+Rule: the coordinator, and no worker, gets `manual.md`, `profile.md` and `lessons.md` at every session start; together
+they have a word budget. `AGENTS.md` is not among them: it is the repo file, under maintain-context's own budget.
+Lives in: `bin/hw: manual_file, manual_parts, start_reading, session_start_hook` — Claude Code, one hook per manual
+part and per start file; `.claude/settings.json` SessionStart — those hooks, one entry each; `bin/hw: coordinator_kit`
+— OpenCode's `instructions`; `bin/hw: context_words` — the budget; `hooks/pre-commit` — the files whose commit runs it.
+Find all: `grep -rln 'manual_file\|manual_parts\|start_reading\|context_words\|session-start\|manual\\\.md' bin .claude/settings.json hooks`
+Checked by: `tests/test_hw_coordinator.py: StartTests, KitTests`, `tests/test_hw.py: test_context_budget_check`,
+`tests/test_hooks.py: test_the_always_loaded_files_have_a_word_budget`

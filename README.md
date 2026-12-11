@@ -122,7 +122,7 @@ assistant, not a team server: one profile, one coordinator.
 - **One coordinator per profile**: a second session cannot take the profile's lock silently.
   <!-- test: test_e2e_loop.py::Lock.test_a_second_coordinator_cannot_take_the_lock_silently -->
 
-The coordinator's manual (`AGENTS.md`) also tells the model to ask instead of assuming, to show you the exact text
+The coordinator's manual (`manual.md`) also tells the model to ask instead of assuming, to show you the exact text
 before anything goes to a tracker, wiki, chat or PR comment, and to write down what you teach it. Those are instructions
 to a model. The tests show the manual says them; no test can promise a model follows them every time.
 <!-- note: instructions to a model, not mechanisms -->
@@ -443,7 +443,8 @@ exists only on your profile branch. The hooks refuse a commit on `main` that tou
 
 | Path | What |
 |---|---|
-| `AGENTS.md` | The coordinator's manual, one for both runtimes (OpenCode reads it; Claude Code reads `CLAUDE.md`, which imports it) |
+| `manual.md` | The coordinator's manual, one for both runtimes (Claude Code: the SessionStart hooks print it; OpenCode: `bin/hw coordinator` loads it as an instruction). Workers never get it |
+| `AGENTS.md` | The repo file every agent here reads (`CLAUDE.md` imports it), kept by the `maintain-context` skill |
 | `playbook.md`, `failure-modes.md` | Lessons about tools and workflow, read when a spawn or a watcher event is handled (`new-task`, `check-workers`) |
 | `.claude/skills/` | The coordinator's workflows: onboarding, new-task, check-workers, relay, wrap-up, learn |
 | `templates/` | The worker rules and the brief skeleton |

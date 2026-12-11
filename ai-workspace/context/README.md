@@ -1,6 +1,6 @@
 # Herdwright
 
-A personal assistant for one engineering lead: a coordinator session (the manual is `AGENTS.md`) tracks tasks in a
+A personal assistant for one engineering lead: a coordinator session (the manual is `manual.md`) tracks tasks in a
 SQLite DB and runs the work through worker sessions in herdr, each wearing one hat (plan, build, review, qa, analyst).
 Everything the coordinator does by rule is a script in `bin/`; the model is used only for judgment.
 

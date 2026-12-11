@@ -102,7 +102,7 @@ class ListedAndShownTests(unittest.TestCase):
                      "## verifying a report", "confirmed", "not confirmed"):
             self.assertIn(rule, text.lower(), rule)
         home = Path(_load.HOME)
-        for always_loaded in (home / "AGENTS.md", home / "templates" / "worker-rules.md"):
+        for always_loaded in (home / "manual.md", home / "AGENTS.md", home / "templates" / "worker-rules.md"):
             self.assertNotIn("Not established", always_loaded.read_text(), always_loaded.name)
 
     def test_skill_list_and_show_print_each_one(self):

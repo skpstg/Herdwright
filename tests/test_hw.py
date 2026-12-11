@@ -1320,12 +1320,13 @@ class HwTests(unittest.TestCase):
     def test_context_budget_check(self):
         self.z.HW_HOME = self.root / "home"
         self.z.HW_HOME.mkdir()
-        (self.z.HW_HOME / "AGENTS.md").write_text("word " * 60)
-        (self.z.HW_HOME / "CLAUDE.md").write_text("@AGENTS.md\n")  # the import is not counted twice
+        (self.z.HW_HOME / "manual.md").write_text("word " * 60)
+        (self.z.HW_HOME / "AGENTS.md").write_text("word " * 500)  # the repo file: maintain-context's own budget holds it
+        (self.z.HW_HOME / "CLAUDE.md").write_text("@AGENTS.md\n")
         (self.root / "lessons.md").write_text("word " * 30)
         words, budget = self.z.context_words()
-        self.assertEqual((words["AGENTS.md"], words["lessons.md"], budget), (60, 30, 2500))
-        self.assertNotIn("CLAUDE.md", words)
+        self.assertEqual((words["manual.md"], words["lessons.md"], budget), (60, 30, 2500))
+        self.assertFalse({"AGENTS.md", "CLAUDE.md"} & set(words))
         self.assertIn("94 of 2500 words", self.z.context_line())
         (self.root / "config").mkdir(exist_ok=True)
         (self.root / "config" / "settings.json").write_text('{"context_budget_words": 90}')

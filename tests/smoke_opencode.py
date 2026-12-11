@@ -36,7 +36,7 @@ It proves, and prints the evidence for:
    it, denies an edit, a commit and a shell write by a relative path (`touch`, `rm` with `workdir` set to the project)
    in a project repo, while a write in its profile passes: no model is asked for any of this. From its model's
    session (this part needs the model to do what is asked): it runs the configured model and variant, has the manual
-   (`AGENTS.md`) and the profile's files in its instructions, has the coordinator's skills (the server activates
+   (`manual.md`) and the profile's files in its instructions, has the coordinator's skills (the server activates
    one), and runs `bin/hw start` without a permission prompt;
 5. `bin/hw coordinator` in a herdr pane opens the TUI on the configured model and variant, `bin/hw start` in that
    session takes the lock, and closing the pane stops the server;
@@ -585,9 +585,9 @@ class OpenCodeCoordinatorSmoke(unittest.TestCase):
                                  "operating manual tell you to run at the start of every session? Reply with both.", expected)
         self.say("from its instructions", [w for w in expected if w in text])
         self.assertIn(self.word, text)  # the profile's profile.md, loaded through `instructions`
-        self.assertIn("bin/hw start", text)  # the manual: this repo's AGENTS.md
+        self.assertIn("bin/hw start", text)  # the manual, from the instructions bin/hw coordinator gave it
         reads = [str(c["state"]["input"].get("path", "")) for c in self.calls(session) if c.get("name") == "read"]
-        self.assertFalse([p for p in reads if p.endswith(("AGENTS.md", "CLAUDE.md", "profile.md"))], reads)  # not from reading a file
+        self.assertFalse([p for p in reads if p.endswith(("manual.md", "AGENTS.md", "CLAUDE.md", "profile.md"))], reads)  # not from reading a file
         relay = activated_skill(self, session, "relay")  # a coordinator skill, from this repo's .claude/skills
         self.say("skill relay, activated by the server", relay.strip().splitlines()[:2])
         self.assertIn("bin/hw relay", relay)

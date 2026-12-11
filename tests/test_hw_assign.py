@@ -794,6 +794,15 @@ class OpenCodeTests(AssignCase):
         self.assertEqual(self.conn.execute("SELECT status FROM sessions").fetchone()[0], "failed")
         self.assertEqual(len(self.server.prompts()), 1)  # the canary only
 
+    def test_an_opencode_workers_kit_names_no_manual(self):
+        """The coordinator's manual reaches only the coordinator (its own config dir's instructions)."""
+        self.spawn("review", runtime="opencode")
+        first = (HOME / "manual.md").read_text().splitlines()[0]
+        for path in (p for p in self.kit_dir.rglob("*") if p.is_file()):
+            text = path.read_text(errors="replace")
+            self.assertNotIn("manual.md", text, path)
+            self.assertNotIn(first, text, path)
+
     def test_rules_reach_the_worker_through_its_config_dir_and_the_repos_agents_md_is_untouched(self):
         (self.worktree / "AGENTS.md").write_text("# The repository's own instructions\n")
         (self.profile / "config" / "settings.json").write_text(json.dumps({"worker": {"deny_tools": ["tracker_createIssue"]}}))

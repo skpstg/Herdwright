@@ -21,6 +21,7 @@ IMPORT_SCREEN = ("  Allow external CLAUDE.md file imports?\n  External imports:\
 ADD_DIR_SCREEN = (" Adding a new directory:\n\n /elsewhere/profile\n\n This session hasn't worked here before. Is this a directory "
                   "you created or one you trust?\n ❯ No, exit\n   Yes, add it\n Enter to confirm · Esc to cancel")
 READY_SCREEN = "❯ \n  ⏵⏵ auto mode on"
+MANUAL = HOME / "manual.md"  # the coordinator's; AGENTS.md is the repo file every agent reads
 
 
 class StartupDialogTests(AssignCase):
@@ -179,8 +180,24 @@ class ToolInsideItselfTests(AssignCase):
                 self.assertIn("not Herdwright", r.stderr)
             self.assertEqual([p.name for p in Path(tmp).rglob("*") if p.is_file()], ["profile.md"])  # no lock, no DB
 
+    def test_the_manual_lives_in_its_own_file_and_agents_md_does_not_hold_it(self):
+        self.assertTrue(MANUAL.read_text().startswith("# Herdwright — operating manual\n"))
+        self.assertNotIn("You are a personal assistant", (HOME / "AGENTS.md").read_text())
+
+    def test_agents_md_is_under_two_thousand_tokens(self):
+        """The repo file maintain-context owns, held to that skill's budget (tokens estimated as characters / 4)."""
+        self.assertLess(len((HOME / "AGENTS.md").read_text()) / 4, 2000)
+
+    def test_no_shipped_file_calls_agents_md_the_manual(self):
+        shipped = [HOME / "README.md", HOME / "bin" / "hw", HOME / "ai-workspace" / "context" / "README.md",
+                   *(HOME / ".claude" / "skills").glob("*/SKILL.md"), *(HOME / "templates").rglob("*.md"),
+                   *(p for p in (HOME / "profile.template").rglob("*") if p.is_file())]
+        pattern = re.compile(r"manual[^.\n]{0,40}AGENTS\.md|AGENTS\.md[^.\n]{0,40}manual", re.I)
+        found = [f"{p.relative_to(HOME)}: {m.group(0)}" for p in shipped for m in pattern.finditer(" ".join(p.read_text().split()))]
+        self.assertEqual(found, [])
+
     def test_the_manual_says_who_it_is_for_before_it_says_who_you_are_and_takes_your_name_from_the_profile(self):
-        manual = (HOME / "AGENTS.md").read_text()
+        manual = MANUAL.read_text()
         you_are = manual.index("You are a personal assistant")
         self.assertLess(manual.index("If `HW_SESSION` is set"), you_are)
         self.assertLess(manual.index("nothing below applies to you"), you_are)
@@ -193,11 +210,11 @@ class ToolInsideItselfTests(AssignCase):
         self.assertNotIn("end your turn with HW:QUESTION saying what you're waiting for", rules)
 
     def test_one_manual_serves_both_runtimes(self):
-        # OpenCode reads AGENTS.md and never CLAUDE.md; Claude Code reads CLAUDE.md, which only imports the manual from
-        # inside the repo (an import from inside the repo raises no dialog; tests/smoke_opencode.py and a Claude Code
-        # run prove the loading itself)
+        # The manual reaches the coordinator from Herdwright itself (Claude Code: the SessionStart hook; OpenCode: the
+        # coordinator's instructions), not from CLAUDE.md or AGENTS.md, which every agent in the repo reads
+        # (test_hw_coordinator proves the delivery, tests/smoke_opencode.py and a Claude Code run the loading itself)
         self.assertEqual((HOME / "CLAUDE.md").read_text(), "@AGENTS.md\n")
-        manual = (HOME / "AGENTS.md").read_text()
+        manual = MANUAL.read_text()
         differences = manual[manual.index("## Runtime differences"):manual.index("## Talking to the user")]
         for part in ("**Claude Code.**", "**OpenCode.**", "`bin/hw coordinator`", "Stop\n  hooks", "`.claude/settings.json`"):
             self.assertIn(part, differences)
@@ -207,7 +224,7 @@ class ToolInsideItselfTests(AssignCase):
         self.assertIn("Skills in `.claude/skills/` (both runtimes load them from there)", manual)
 
     def test_the_manual_and_the_skills_run_a_task_in_four_steps_and_say_when_it_is_small(self):
-        manual = " ".join((HOME / "AGENTS.md").read_text().split())
+        manual = " ".join(MANUAL.read_text().split())
         for part in ("A task runs four steps: **plan** (a session that writes the plan and no code), **build**, then **qa** "
                      "(verifying like a user from outside the system) and **review** together; both clean before a merge.",
                      "I read its plan against the brief (`bin/hw plan check <T>`: every requirement has a test, the behaviour "
@@ -238,7 +255,7 @@ class ToolInsideItselfTests(AssignCase):
                       "a new question.", rules)
 
     def test_the_manual_and_onboarding_leave_model_effort_and_sessions_to_the_user_and_name_the_command(self):
-        manual = " ".join((HOME / "AGENTS.md").read_text().split())
+        manual = " ".join(MANUAL.read_text().split())
         for part in ("Herdwright ships no model or effort and I never pick one.",
                      "I run `bin/hw configure --model <m> --effort <e> --max-sessions <n>` with what they said",
                      "`--clear <key>` drops a choice) and tell them what it printed. It holds for every later spawn.",
@@ -271,7 +288,7 @@ class ToolInsideItselfTests(AssignCase):
                                           "session_id": "me"}, holder="me", protected=[]))  # the coordinator may run it
 
     def test_the_manual_gives_one_command_per_ordered_routine(self):
-        manual = (HOME / "AGENTS.md").read_text()
+        manual = MANUAL.read_text()
         start = manual[manual.index("**At the start of every session**"):manual.index("## One active Herdwright per profile")]
         self.assertIn("`bin/hw start` comes first: do what it prints, nothing before it", start)
         self.assertNotRegex(start, r"(?m)^\d+\. ")  # no numbered steps for the model to keep in order
