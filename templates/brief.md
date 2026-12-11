@@ -30,6 +30,9 @@
   `- [ ] Run hw-employee finish and report (HW:DONE)`: `hw-employee finish` ticks exactly that line itself.
 - Follow it. Tick each step as soon as it's done, with where its evidence is (`hw-plan tick`). Change the plan only for a concrete reason, and
   record the reason in the file. Herdwright tracks progress from this file.
+- In an AI-DLC repository (all five lifecycle skills installed) the plan file is the change folder's plan in the
+  worktree, `ai-workspace/changes/<change>/plan.md`, in the shape its own `plan-change` skill gives; `bin/hw spawn`
+  refuses a plan session pointed anywhere else, and a profile plan file in any other repository.
 
 ## Definition of done
 - <FILL: acceptance criteria>

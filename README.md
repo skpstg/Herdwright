@@ -455,6 +455,14 @@ exists only on your profile branch. The hooks refuse a commit on `main` that tou
 
 <!-- test: test_readme_claims.py::ReadmeClaims.test_every_path_the_table_names_exists; test_hw_repo_instructions.py::ToolInsideItselfTests.test_one_manual_serves_both_runtimes; test_hw_worker_skills.py::FirstPromptTests.test_claude_code; test_hw_worker_skills.py::FirstPromptTests.test_opencode; test_hw_review.py::DraftTests.test_a_blocker_names_an_objective_ground; test_hw_gates.py::CoreSyncCheckTests.test_check_lists_unsynced_core_commits_and_exits_1 -->
 
+**AI-DLC repositories.** Where the five lifecycle skills (`plan-change`, `implement-change`, `review-change`,
+`verify-change`, `maintain-context`) are all installed, at user level or in the repository, a plan, build, review or
+QA session follows them in place of Herdwright's overlapping ones. Its plan is the change folder's
+`ai-workspace/changes/<change>/plan.md` in the worktree, which `hw-plan check`, `bin/hw plan check` and the completion
+gate read, and its rules carry `templates/aidlc-layer.md`, which keeps questions, plan approval and verdicts within
+Herdwright's contract. Where any of the five is missing, nothing changes.
+<!-- test: test_hw_aidlc.py::DetectionTests.test_a_repo_with_the_five_skills_installed_at_user_level_is_aidlc; test_hw_aidlc.py::DetectionTests.test_with_any_of_the_five_missing_herdwrights_own_skills_apply; test_hw_aidlc.py::SkillTests.test_in_an_aidlc_worktree_each_hat_lists_the_aidlc_skill_and_not_the_overlapping_one; test_hw_aidlc.py::PlanPlaceTests.test_a_change_folder_plan_is_recorded_inside_the_worktree; test_hw_aidlc.py::PlanShapeTests.test_plan_check_accepts_an_aidlc_plan; test_hw_aidlc.py::GateTests.test_plan_check_and_the_build_gate_read_the_change_folder_plan; test_hw_aidlc.py::LayerTests.test_only_an_aidlc_workers_rules_carry_the_layer; test_hw_aidlc.py::LayerTests.test_the_layer_states_each_override -->
+
 Your profile holds `profile.md`, `rules.md` (your rules for workers), `lessons.md`, `knowledge/`, `config/`, `briefs/`,
 `db/` and `STATUS.md`. `bin/hw` reads `profile/` by default; set `HW_PROFILE_DIR` to point it at another profile, for
 example a throwaway one for testing.
