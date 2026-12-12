@@ -30,13 +30,19 @@ class Scratch:
         (self.template / "home" / "link").symlink_to("sub")
         self.repo, self.home = self.top / "repo", self.top / "home"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
-            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+            # git push/commit would leave a detached maintenance child running in the repo after the line returns
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.autoDetach", "GIT_CONFIG_VALUE_0": "false"}
         self.fresh()
 
     def fresh(self):
         if self.top.exists():
             subprocess.run(["chmod", "-R", "u+rwx", str(self.top)], capture_output=True)  # a line may have closed a folder
-            shutil.rmtree(self.top)
+            try:
+                shutil.rmtree(self.top)
+            except OSError as error:  # name what is left, so the next such failure shows its culprit (T368)
+                error.add_note("left under the scratch folder:\n" + "\n".join(sorted(map(str, self.top.rglob("*")))))
+                raise
         shutil.copytree(self.template, self.top, symlinks=True)
 
     def line(self, template):

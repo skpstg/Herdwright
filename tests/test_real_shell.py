@@ -2,9 +2,11 @@
 same scratch folder, whatever the case before it did there."""
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from real_shell import Scratch
 
@@ -31,3 +33,18 @@ class ScratchTests(unittest.TestCase):
             with self.subTest(line):
                 self.s.reaches(line, "bash")
                 self.assertEqual(tree(self.s.top), self.clean)
+
+    def test_a_failed_delete_names_every_path_left(self):
+        left = [str(path) for path in self.s.top.rglob("*")]
+        with mock.patch("real_shell.shutil.rmtree", side_effect=OSError(66, "Directory not empty")):
+            with self.assertRaises(OSError) as raised:
+                self.s.fresh()
+        self.assertEqual(raised.exception.errno, 66)
+        notes = "\n".join(getattr(raised.exception, "__notes__", []))
+        for path in left:
+            self.assertIn(path, notes)
+
+    def test_case_lines_run_git_maintenance_in_the_foreground(self):
+        got = subprocess.run(["git", "config", "--get", "maintenance.autoDetach"], cwd=self.s.home, env=self.s.env,
+                             capture_output=True, text=True)
+        self.assertEqual(got.stdout.strip(), "false")
