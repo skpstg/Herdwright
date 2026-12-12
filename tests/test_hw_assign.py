@@ -1,14 +1,18 @@
 """`bin/hw spawn hat=`: the one-writer rule, the plan gate, the files a hat session starts with and the model policy.
 herdr and the host load check are stubbed; git and the guard installation are real, in a throwaway repo and profile."""
 import contextlib
+import gc
 import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
+import warnings
 from pathlib import Path
 from unittest.mock import patch
 
@@ -52,6 +56,9 @@ class AssignCase(unittest.TestCase):
         self.output = io.StringIO()
         self.enterContext(contextlib.redirect_stdout(self.output))
         self.enterContext(contextlib.redirect_stderr(self.output))
+        # warnings from garbage other tests leaked go to the real stderr, never into the output a test compares
+        self.enterContext(patch.object(warnings, "showwarning", lambda message, category, filename, lineno, file=None, line=None:
+                                       sys.__stderr__.write(warnings.formatwarning(message, category, filename, lineno, line))))
         self.conn = self.z.db()
         self.addCleanup(self.conn.close)
         ts = "2026-10-27 09:00"
@@ -106,6 +113,17 @@ class AssignCase(unittest.TestCase):
 
     def session(self, sid):
         return self.conn.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+
+
+class CapturedOutputTests(AssignCase):
+    def test_a_warning_during_a_test_stays_out_of_the_output_it_reads(self):
+        real_stderr = io.StringIO()
+        with warnings.catch_warnings(), patch.object(sys, "__stderr__", real_stderr):
+            warnings.simplefilter("always", ResourceWarning)
+            sqlite3.connect(":memory:")  # dropped unclosed, as leaked connections are
+            gc.collect()
+        self.assertEqual(self.output.getvalue(), "")
+        self.assertIn("ResourceWarning: unclosed database", real_stderr.getvalue())
 
 
 class SpawnTests(AssignCase):
