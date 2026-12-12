@@ -216,7 +216,6 @@ class Spawn(LoopCase):
         self.assertEqual(len(agent["prompts"]), 1)
         self.assertEqual(self.w.session(s["session"])["status"], "running")
 
-
     def claude_start_only(self):
         if self.RUNTIME != "claude":
             self.skipTest("an OpenCode worker starts through `pane run`, which herdr queues: no `agent start` to refuse")
@@ -257,6 +256,7 @@ class Spawn(LoopCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("agent start did not report ready", r.stderr)
         self.assertEqual(len(self.w.herdr_calls("agent", "start")), 1)
+
 
 class Watch(LoopCase):
     def reported_once(self, first, *needles):

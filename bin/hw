@@ -1631,7 +1631,9 @@ def cmd_brief(args):
 
 PANE_SHELL_SECONDS = 30  # how long spawn waits for a new pane's shell to finish its startup files (measured 2.0-3.4 s)
 PANE_SHELL_RETRY_SECONDS = 0.5
+SPAWN_SHELL_SECONDS = 1.5  # what spawn gives a new pane's shell before OpenCode's `pane run`, which is not retried
 SPAWN_KEYS = {"repo", "base", "branch", "brief", "name", "model", "effort", "kind", "from", "hat", "runtime"}
+
 
 def start_in_free_shell(command):
     """Run `herdr agent start` (`command`) once the new pane's shell is free for it: herdr answers `agent_pane_busy`, and
@@ -1764,11 +1766,12 @@ def cmd_spawn(args):
     ws_id, pane_id = ws["workspace"]["workspace_id"], ws["root_pane"]["pane_id"]
     runtime_session = None
     if runtime == "opencode":
+        time.sleep(SPAWN_SHELL_SECONDS)
         runtime_session, failure = start_opencode(agent, pane_id, worktree, kit, model, effort)
     else:
         r = start_in_free_shell(["herdr", "agent", "start", agent, "--kind", "claude", "--pane", pane_id, "--timeout", "60000",
                                  "--", *claude_launch(agent, model, effort, kit)])
-        if "agent_pane_busy" in r.stderr:  # nothing ran in the pane: no session to keep, nothing to inspect
+        if "agent_pane_busy" in r.stderr:  # nothing ran in the pane: no session to keep, nothing to inspect (T367 plan, Decision 3)
             run(["herdr", "workspace", "close", ws_id], check=False)
             failure = f"FAILED to start: the shell of pane {pane_id} never became available in {PANE_SHELL_SECONDS} s"
             log_event(conn, tid, "spawn", f"{agent} on {kv['repo']} {kv['branch']} ({worktree}); {failure}")
