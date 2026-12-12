@@ -2623,9 +2623,10 @@ def status_blocks(lines):
     return out
 
 
-def status_events(conn, s, alerts, events):
+def status_events(conn, s, alerts, events, turn_open=True):
     """Record the blocks of the lines a worker has appended to its status file since the last look and add their
-    events to `events`, each as soon as it is stored."""
+    events to `events`, each as soon as it is stored. Its asking counts for status_copy only while `turn_open`: a
+    line read after the watcher settled its turn would pair with the next turn's block and swallow it."""
     mark = alerts.setdefault(s["id"], {}).get("status_lines", 0)
     try:
         for block in status_blocks(new_status_lines(s, alerts)):
@@ -2633,7 +2634,7 @@ def status_events(conn, s, alerts, events):
             alerts[s["id"]].pop("lapse", None)
             report = record_block(conn, s, block, asked_again(conn, s, block, alerts[s["id"]], from_status=True))
             conn.commit()  # stored and announced together: a later failure of this look keeps both
-            if block["kind"] in ("QUESTION", "BLOCKED"):  # this turn's asking, for status_copy
+            if turn_open and block["kind"] in ("QUESTION", "BLOCKED"):  # this turn's asking, for status_copy
                 asked = alerts[s["id"]].setdefault("status_asked", {})
                 asked[block["kind"]] = asked.get(block["kind"], 0) + len(block["items"])
             if report:
@@ -3197,8 +3198,8 @@ def cmd_watch(args):
                 key = s["id"]
                 for line in health_events(conn, s, a, state, alerts):
                     events.append(line)
-                status_events(conn, s, alerts, events)
                 snapshot = {"state": state, "sequence": a.get("state_change_seq") if a else None}
+                status_events(conn, s, alerts, events, not (state in ("idle", "done") and prev.get(key) == snapshot))
                 if prev.get(key) != snapshot:
                     line = None
                     if not first and state in ("idle", "done", "blocked", "unknown", "gone"):

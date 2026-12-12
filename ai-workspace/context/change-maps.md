@@ -62,7 +62,8 @@ Checked by: `tests/test_hw_conductor.py: FreedSlotTests`, `tests/test_hw.py: Que
 Rule: each look reads a session's status file first, then judges its herdr state; a status-file report wins and the
 screen only adds what the file lacks (`block_known`). A QUESTION or BLOCKED the status file asked this turn makes the
 screen's next block of that kind, with no more items, its copy, whatever its words (`status_copy`: workers summarise
-the status line, the screen drops code marks and wraps); a turn end clears it. DONE is not paired: only its screen
+the status line, the screen drops code marks and wraps); a turn end clears it, and a line read after its turn was
+settled counts for no turn (it would swallow the next turn's block). DONE is not paired: only its screen
 copy carries Follow-ups and Learnings (T370). Every agent's state is taken once at the top of a look
 (`live_agents`) and its screen is read later, so before judging an idle/done turn from the screen the look takes
 the state again: if `state_change_seq` moved during the screen reads, it judges nothing and leaves the change to the
@@ -74,5 +75,6 @@ Lives in: `bin/hw: cmd_watch` — the look; `status_events, new_status_lines, st
 Find all: `grep -n "def cmd_watch\|def settle_turn\|def new_status_lines\|def lapse_tick\|INSERT INTO sessions" bin/hw`
 Checked by: `tests/test_hw.py: HwTests.test_watch_reports_fast_turns_once_and_records_first_idle,
 test_a_first_turn_ending_mid_look_is_reported_from_the_status_file, test_a_later_turn_ending_mid_look_is_reported_from_the_status_file,
-test_a_reworded_screen_copy_of_a_status_question_is_no_second_question`, `tests/test_e2e_wake.py`,
+test_a_reworded_screen_copy_of_a_status_question_is_no_second_question,
+test_a_status_question_read_after_its_turn_was_settled_does_not_swallow_the_next_turns_question`, `tests/test_e2e_wake.py`,
 `tests/test_e2e_loop.py: test_a_question_whose_screen_copy_is_reworded_is_reported_once`

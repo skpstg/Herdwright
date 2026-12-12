@@ -543,7 +543,6 @@ class Answers(LoopCase):
         self.assertNotIn("[E", self.w.watch_ticks(3))
         self.assertEqual(len(self.w.agent(s["agent"])["prompts"]), 3)
 
-
     def next_turn(self, *acts):
         """Q1 asked in the worker's first turn, answered and prompted to it; its next turn does `acts`, and what the
         watcher reports of that turn is returned."""

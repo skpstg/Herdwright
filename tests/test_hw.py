@@ -1282,6 +1282,28 @@ class HwTests(unittest.TestCase):
         self.assertIsNone(line)
         self.assertEqual(self.questions(conn), ["BLOCKED: need a login"])
 
+    def test_a_status_question_read_after_its_turn_was_settled_does_not_swallow_the_next_turns_question(self):
+        conn = self.session()
+        conn.execute("UPDATE sessions SET created_at=?", (self.z.now(),))
+        conn.commit()
+        self.z.STATUS_DIR.mkdir(parents=True)
+
+        def look(seq, screen):
+            with patch.object(self.z, "require_lock"), patch.object(self.z, "holds_lock", return_value=True), \
+                    patch.object(self.z, "claim_watcher", return_value=True), \
+                    patch.object(self.z, "live_agents", return_value={"qa:p1": {"agent_status": "idle", "state_change_seq": seq}}), \
+                    patch.object(self.z, "read_screen", return_value=screen), \
+                    patch.object(self.z.time, "sleep", side_effect=KeyboardInterrupt):  # one look, with an event or not
+                try:
+                    self.z.cmd_watch(["--once", "0.01"])
+                except KeyboardInterrupt:
+                    pass
+        look(3, "HW:QUESTION\n1. Should the button be red or blue?\n")  # the turn ends: its screen block is Q1
+        (self.z.STATUS_DIR / "S1.log").write_text("needs-decision: Red or blue?\n")  # its status line, read late
+        look(3, "HW:QUESTION\n1. Should the button be red or blue?\n")
+        look(5, "HW:QUESTION\n1. Round or square corners?\n")  # the next turn asks only on its screen
+        self.assertIn("Round or square corners?", self.questions(self.z.db()))
+
     def test_watch_reports_status_file_lines_while_working(self):
         conn = self.session()
         conn.execute("UPDATE sessions SET created_at=?", (self.z.now(),))
