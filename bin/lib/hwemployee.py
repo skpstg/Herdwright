@@ -271,7 +271,7 @@ def caller_session(conn, env=None, pane=None):
     """The hat session running this shell, or None in a shell that is no hat session (Herdwright's). The identity is the session of
     the herdr pane that hosts this process (`process_pane`): $HERDR_PANE_ID, $HW_SESSION and $HW_HAT are only claims, and a
     claim that disagrees with the pane, or a shell in no known pane that makes one, is refused. `hw-deny` also keeps a hat
-    session from setting or unsetting them; a worker's own detached script is out of scope (README)."""
+    session from setting or unsetting them; a worker's own detached script is out of scope (docs/reference.md)."""
     env = os.environ if env is None else env
     pane = process_pane(env.get("HERDR_PANE_ID")) if pane is None else pane
     if env.get("HERDR_PANE_ID") and env["HERDR_PANE_ID"] != pane:

@@ -428,7 +428,7 @@ def opencode_plugin(directory, hw_home, env, deny_tools=()):
     call (see `claude_settings`).
     The same check runs when the server starts a shell for any other caller (its `session.shell` and `/api/shell`
     routes pass no tool hook but do pass the shell hook), and the server's password is taken out of every shell's
-    environment. Not stopped, and said so in the README: a worker that reads the password from the process list and
+    environment. Not stopped, and said so in docs/reference.md: a worker that reads the password from the process list and
     uses the server's terminal route (`/api/pty` passes no hook), starts a server of its own, or runs a script.
     A shell tool call passes both hooks, so hw-deny runs twice for it: the second run is what checks the routes.
     A hw-deny that cannot run denies. OpenCode has no hook that can refuse a turn end, so there is no stop-guard here;

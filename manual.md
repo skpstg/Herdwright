@@ -56,7 +56,7 @@ the user who took over.
   `wrap-up`, `learn`. Use them.
 - My shell commands are plain: `bin/hw-pretool` reads words, quotes, `$NAME`, `|`, `&&`, `||`, `;` and the simple
   redirects, and refuses the rest (no `$( )`, here-document, loop, `eval` or comment); a message of several lines
-  goes in quotes. Why: README. macOS has no
+  goes in quotes. Why: docs/reference.md. macOS has no
   `timeout`: `perl -e 'alarm 60; exec @ARGV' …`.
 - A routine with several ordered steps is one command, never a list for you to follow: `start` (session start), `relay`
   (record an answer, prompt the worker, note it in the brief), `close` (landed-work test, then cleanup).

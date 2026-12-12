@@ -58,7 +58,7 @@ def load_terms():
     """The deny-list's terms. A missing or empty list is an error: a public remote is never pushed to unscanned."""
     path = deny_list_path()
     if not path.exists():
-        raise ScanError(f"{path} is missing; a push to a public remote needs it (format: README, 'Public remotes')")
+        raise ScanError(f"{path} is missing; a push to a public remote needs it (format: docs/reference.md, 'Public remotes')")
     terms = parse_deny_list(path.read_text())
     if not terms:
         raise ScanError(f"{path} has no terms; a push to a public remote needs at least one")

@@ -383,7 +383,7 @@ class BlockerDefinitionTests(unittest.TestCase):
 
 class ReadmeTests(unittest.TestCase):
     def test_the_readme_says_only_what_the_tests_above_prove(self):
-        readme = (_load.HOME / "README.md").read_text()
+        readme = "\n".join((_load.HOME / doc).read_text() for doc in ("README.md", "docs/reference.md"))
         for sentence in README_SENTENCES:
             self.assertIn(sentence, readme)
         lines = [ln for ln in readme.splitlines() if re.search(r"code[- ]rules|completion[- ]evidence|test[- ]first|"

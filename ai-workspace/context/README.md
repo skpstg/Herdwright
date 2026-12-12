@@ -30,7 +30,7 @@ Everything the coordinator does by rule is a script in `bin/`; the model is used
 | git hooks | `hooks/` | commit format, budget and public-push checks | `bin/hw-guard` | git |
 
 ## Run and test
-`cd tests && python3 -B run_parallel.py` (README "Tests"): each test class in its own process, 4 at a time (`--jobs N`
+`cd tests && python3 -B run_parallel.py` (docs/reference.md "Tests"): each test class in its own process, 4 at a time (`--jobs N`
 for more), slowest first by the seconds kept in `tests/.timings.json` (gitignored). Unit tests load scripts with
 `tests/_load.py`, which also points `hwlib.USER_SKILLS` at a folder that does not exist, so installed skills never make
 a test repo AI-DLC.
@@ -42,6 +42,7 @@ start (`bin/hw: SPAWN_SHELL_SECONDS`); a world file `herdr-busy` makes new panes
 (`tests/fakes/bin/herdr`).
 
 ## Docs index
-- `README.md` (repo root): what Herdwright does; every statement names the test behind it.
+- `README.md` (repo root): the one-screen front page (at most 300 words); `docs/reference.md`: the full reference
+  it links. Every statement in both names the test behind it.
 - `glossary.md`: the terms of this repo.
 - `change-maps.md`: rules that live in more than one place.

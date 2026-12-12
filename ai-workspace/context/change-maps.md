@@ -78,3 +78,12 @@ test_a_first_turn_ending_mid_look_is_reported_from_the_status_file, test_a_later
 test_a_reworded_screen_copy_of_a_status_question_is_no_second_question,
 test_a_status_question_read_after_its_turn_was_settled_does_not_swallow_the_next_turns_question`, `tests/test_e2e_wake.py`,
 `tests/test_e2e_loop.py: test_a_question_whose_screen_copy_is_reworded_is_reported_once`
+
+## What the README says
+Rule: every block of the README and `docs/reference.md` names what backs it, and some tests hold its exact sentences and commands.
+Lives in: `tests/test_readme_claims.py: ReadmeClaims` — markers, table paths, stated limits; `tests/test_hw_worker_skills.py:
+ReadmeTests` — `README_SENTENCES`; `tests/test_hw_pretool.py: test_the_commands_the_coordinators_own_documents_name_keep_to_the_grammar`
+— its commands; `tests/test_hw_repo_instructions.py: test_no_shipped_file_calls_agents_md_the_manual`. Each opens `README.md` and
+`docs/reference.md` by path (`test_readme_claims.py: USER_DOCS`). Pointers to reference sections: `bin/lib/hwpublic.py: ScanError` message, `profile.template/profile.md`, `manual.md`,
+docstrings in `bin/lib/hwdeny.py` and `bin/lib/hwemployee.py`.
+Find all: `grep -rn "README" tests/*.py bin manual.md profile.template | grep -v write`

@@ -189,7 +189,7 @@ class ToolInsideItselfTests(AssignCase):
         self.assertLess(len((HOME / "AGENTS.md").read_text()) / 4, 2000)
 
     def test_no_shipped_file_calls_agents_md_the_manual(self):
-        shipped = [HOME / "README.md", HOME / "bin" / "hw", HOME / "ai-workspace" / "context" / "README.md",
+        shipped = [HOME / "README.md", HOME / "docs" / "reference.md", HOME / "bin" / "hw", HOME / "ai-workspace" / "context" / "README.md",
                    *(HOME / ".claude" / "skills").glob("*/SKILL.md"), *(HOME / "templates").rglob("*.md"),
                    *(p for p in (HOME / "profile.template").rglob("*") if p.is_file())]
         pattern = re.compile(r"manual[^.\n]{0,40}AGENTS\.md|AGENTS\.md[^.\n]{0,40}manual", re.I)
