@@ -252,6 +252,9 @@ def cmd_first_run(args):
     if changes := hwlib.git(HW_HOME, "status", "--porcelain", "--", *outside_profile).stdout.rstrip():
         die(f"{HW_HOME} has changes outside the profile, which the switch to {branch} would carry along; commit or set "
             f"them aside first:\n{changes}")
+    if inside and any(hwlib.git(HW_HOME, "var", ident).returncode for ident in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT")):
+        die('git has no user name or email: run `git config --global user.name "Your Name"` and '
+            f"`git config --global user.email you@example.com`, then `bin/hw first-run {name}` again")
     rules = (HW_HOME / "templates" / "first-run-rules.md").read_text()
     for switch in (["switch", "-q", "main"], ["switch", "-q", "-c", branch]):
         if (r := hwlib.git(HW_HOME, *switch)).returncode:

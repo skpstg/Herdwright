@@ -2206,6 +2206,15 @@ class FirstRunTests(unittest.TestCase):
         self.refused("sam", "stray.txt")
         self.assertEqual(self.git("branch", "--list", "profile/*"), "")
 
+    def test_no_git_identity_is_refused_before_anything_changes(self):
+        """The commit would fail after the branch and files are made; first-run says what to run instead."""
+        no_identity = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.useConfigOnly", "GIT_CONFIG_VALUE_0": "true"}
+        with patch.dict(os.environ, no_identity, clear=True):
+            self.refused("sam", 'git has no user name or email: run `git config --global user.name "Your Name"` and '
+                                '`git config --global user.email you@example.com`, then `bin/hw first-run sam` again')
+
 
 class RepoAddTests(unittest.TestCase):
     """`bin/hw repo add <name> path= base=` and `bin/hw repo worktrees --set <path>`: a task names a repo, the profile learns it."""

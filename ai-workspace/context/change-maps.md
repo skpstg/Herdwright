@@ -112,7 +112,7 @@ Find all: `grep -rn "README" tests/*.py bin manual.md profile.template | grep -v
 Rule: no `profile.md` in the profile folder means a first run: `start` asks for one thing, a name, and
 `bin/hw first-run <name>` makes branch `profile/<name>` from `main` and a minimal profile on it (no template
 `projects.json`; `rules.md` from `templates/first-run-rules.md`; `setup_pending` in `config/settings.json`), committed
-and not pushed. Repos are added when a task names one (`bin/hw repo add`, a repo's top folder and a plain name only); the first sets `worktree_root` beside it.
+and not pushed. With no git identity it stops before changing anything and names the two `git config` commands to run. Repos are added when a task names one (`bin/hw repo add`, a repo's top folder and a plain name only); the first sets `worktree_root` beside it.
 `start` shows SETUP PENDING from the first task until onboarding runs `bin/hw setup-done`. Onboarding runs on request.
 Lives in: `bin/hw: cmd_start` — `first_run_note`, no lock, and the SETUP PENDING line; `cmd_first_run`, `cmd_setup_done`,
 `cmd_repo`; `session_start_hook` — no start files; `require_profile` — guards `db`, `cmd_lock`, `cmd_ack`,
