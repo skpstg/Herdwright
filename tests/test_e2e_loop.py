@@ -12,6 +12,10 @@ tests, with the coordinator and the workers on Claude Code, then on OpenCode.
 | A brief without a plan is refused                                 | Brief.test_no_worker_starts_on_a_brief_without_a_plan                |
 | A worker starts in its own worktree and is handed its brief once  | Spawn.test_a_worker_starts_in_its_own_worktree_with_its_brief        |
 | The folder-trust dialog of a new worktree does not stop the start | Spawn.test_the_trust_dialog_of_a_new_worktree_is_accepted            |
+| A worker starts on a pane whose shell is still starting           | Spawn.test_a_worker_starts_on_a_pane_whose_shell_is_still_starting   |
+| A pane that never becomes available leaves no half-made session   | Spawn.test_a_pane_that_never_becomes_available_leaves_no_half_made_  |
+|                                                                   | session                                                              |
+| Only a busy pane is waited for: another start error fails at once | Spawn.test_a_start_error_other_than_a_busy_pane_is_not_retried       |
 | The watcher reports a question once, until acknowledged           | Watch.test_a_question_is_reported_once_until_acknowledged            |
 | ... also one a new worker has only on its screen                  | Watch.test_a_question_on_the_screen_of_a_new_worker_is_reported_once |
 | A new worker that is idle without a report raises nothing         | Watch.test_a_new_worker_idle_without_a_report_raises_nothing         |
@@ -54,7 +58,7 @@ import json
 import subprocess
 import unittest
 
-from _e2e import BASE, REPO, RUN_HW, LoopCase, ask, done, per_runtime
+from _e2e import BASE, REPO, RUN_HW, LoopCase, ask, done, per_runtime, store
 
 BRANCH = "task/demo"
 FINISH = {"run": ["{bin}/hw-employee", "finish"]}
@@ -212,6 +216,47 @@ class Spawn(LoopCase):
         self.assertEqual(len(agent["prompts"]), 1)
         self.assertEqual(self.w.session(s["session"])["status"], "running")
 
+
+    def claude_start_only(self):
+        if self.RUNTIME != "claude":
+            self.skipTest("an OpenCode worker starts through `pane run`, which herdr queues: no `agent start` to refuse")
+
+    def test_a_worker_starts_on_a_pane_whose_shell_is_still_starting(self):
+        self.claude_start_only()
+        (self.w.herdr / "herdr-busy").write_text("2\n")
+        s = self.w.started(BRANCH)
+        self.assertEqual(len(self.w.herdr_calls("agent", "start")), 3)
+        self.assertEqual(len(self.w.agent(s["agent"])["prompts"]), 1)
+        self.assertEqual(self.w.session(s["session"])["status"], "running")
+        self.assertEqual(len(self.w.events("spawn")), 1)
+
+    def test_a_pane_that_never_becomes_available_leaves_no_half_made_session(self):
+        self.claude_start_only()
+        (self.w.herdr / "herdr-busy").write_text("forever\n")
+        tid = self.w.task()
+        self.w.brief(tid, BRANCH)
+        self.w.script(default={"turns": []})
+        r = self.w.spawn(tid, BRANCH, check=False)
+        start = self.w.herdr_calls("agent", "start")[-1]
+        pane = start[start.index("--pane") + 1]
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"FAILED to start: the shell of pane {pane} never became available", r.stderr)
+        self.assertNotIn(pane, store.read(self.w.herdr)["panes"])  # its workspace was closed
+        self.assertEqual(self.w.rows("SELECT id FROM sessions"), [])
+        [event] = self.w.events("spawn")
+        self.assertIn(f"FAILED to start: the shell of pane {pane} never became available", event)
+        self.assertTrue((self.w.worktrees / REPO / "demo").is_dir())
+
+    def test_a_start_error_other_than_a_busy_pane_is_not_retried(self):
+        self.claude_start_only()
+        (self.w.herdr / "herdr-refuses").write_text("agent start\n")
+        tid = self.w.task()
+        self.w.brief(tid, BRANCH)
+        self.w.script(default={"turns": []})
+        r = self.w.spawn(tid, BRANCH, check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("agent start did not report ready", r.stderr)
+        self.assertEqual(len(self.w.herdr_calls("agent", "start")), 1)
 
 class Watch(LoopCase):
     def reported_once(self, first, *needles):

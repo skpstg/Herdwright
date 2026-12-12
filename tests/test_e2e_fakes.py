@@ -71,6 +71,17 @@ class Herdr(FakeCase):
         self.result("agent", "send-keys", "worker", "down", "enter")
         self.assertEqual(self.herdr("agent", "wait", "worker", "--until", "idle", "--timeout", "1000").returncode, 0)
 
+    def test_a_pane_whose_shell_is_starting_refuses_an_agent_until_it_is_ready(self):
+        (self.w.herdr / "herdr-busy").write_text("2\n")
+        self.agent()
+        for _ in range(2):
+            self.assertIn("agent_pane_busy", self.started.stderr)
+            self.assertIn(f"agent target pane {self.pane} is not an available shell", self.started.stderr)
+            self.assertIn("agent_not_found", self.herdr("agent", "get", "worker").stderr)  # nothing typed into the pane
+            self.started = self.herdr("agent", "start", "worker", "--kind", "claude", "--pane", self.pane, "--", "-n", "worker")
+        self.assertEqual(self.started.returncode, 0, self.started.stderr)
+        self.assertEqual(self.status(), "idle")
+
 
 class Agent(FakeCase):
     def prompt(self, text):

@@ -36,7 +36,9 @@ for more), slowest first by the seconds kept in `tests/.timings.json` (gitignore
 a test repo AI-DLC.
 End-to-end tests start the real `bin/hw` through `tests/fakes/run_hw.py`, which keeps `bin/hw` and `bin/lib` compiled in
 a per-run folder outside the repo (`_e2e.PYCACHE`) and makes the long-lived watcher look every 0.1 s instead of the
-user's 3 s (`bin/hw: WATCH_SECONDS`); a test needing 3 s sets `World.watch_seconds`.
+user's 3 s (`bin/hw: WATCH_SECONDS`); a test needing 3 s sets `World.watch_seconds`. It also makes `spawn` give up on a
+busy pane shell after 2 s instead of 30 s (`bin/hw: PANE_SHELL_SECONDS`); a world file `herdr-busy` makes new panes busy
+(`tests/fakes/bin/herdr`).
 
 ## Docs index
 - `README.md` (repo root): what Herdwright does; every statement names the test behind it.

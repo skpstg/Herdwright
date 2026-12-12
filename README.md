@@ -216,8 +216,10 @@ After onboarding your profile knows at least one repository. Then:
    <!-- test: test_e2e_loop.py::Record.test_a_task_is_recorded; test_hw.py::HwTests.test_brief_scaffold_and_spawn_refuses_placeholders -->
 3. It starts a worker: a new herdr workspace opens in a fresh worktree of your repository, on the task's branch, and
    the worker gets its brief as its first prompt. The branch starts from the base branch on `origin`, fetched first;
-   a repository without an `origin` remote needs none: the branch starts from its local base branch.
-   <!-- test: test_e2e_loop.py::Spawn.test_a_worker_starts_in_its_own_worktree_with_its_brief; test_e2e_loop.py::Spawn.test_with_an_origin_the_branch_starts_from_its_base_freshly_fetched; test_e2e_loop.py::Spawn.test_a_repo_without_an_origin_remote_gets_a_worktree_from_its_local_base; test_e2e_loop.py::Spawn.test_without_an_origin_and_without_the_base_branch_spawn_says_what_to_do -->
+   a repository without an `origin` remote needs none: the branch starts from its local base branch. The worker starts
+   once the new pane's shell has finished starting up; a shell that is still busy after 30 s ends the spawn with a
+   message, its workspace closed and no session left behind.
+   <!-- test: test_e2e_loop.py::Spawn.test_a_worker_starts_in_its_own_worktree_with_its_brief; test_e2e_loop.py::Spawn.test_with_an_origin_the_branch_starts_from_its_base_freshly_fetched; test_e2e_loop.py::Spawn.test_a_repo_without_an_origin_remote_gets_a_worktree_from_its_local_base; test_e2e_loop.py::Spawn.test_without_an_origin_and_without_the_base_branch_spawn_says_what_to_do; test_e2e_loop.py::Spawn.test_a_worker_starts_on_a_pane_whose_shell_is_still_starting; test_e2e_loop.py::Spawn.test_a_pane_that_never_becomes_available_leaves_no_half_made_session -->
 4. The worker writes its plan file first and works through it (a task this small has no plan session of its own;
    a larger one starts with a plan session, and the coordinator checks its plan before the build). If it asks something, the coordinator puts the question
    to you with a number (`Q1`); answer in your own words.
