@@ -32,6 +32,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -928,6 +929,24 @@ def task_tokens(conn, tid):
     return {"total": total, "by_step": by_step, "counted": counted, "not_counted": not_counted}
 
 
+EXPECTED_MIN_TASKS = 5  # fewer past tasks than this give no range (T380, E1)
+
+
+def expected_tokens(conn, t):
+    """What task t is expected to use (T380): the middle half (25th to 75th percentile) of the totals of the other done
+    tasks of its size whose every session is counted; or why there is no range (no size, too little history)."""
+    if not t["size"]:
+        return "no range, the task has no size"
+    totals = [sum(tt["total"].values()) for r in conn.execute(
+        "SELECT id FROM tasks WHERE status='done' AND size=? AND id!=?", (t["size"], t["id"]))
+        if (tt := task_tokens(conn, r["id"]))["counted"] and not tt["not_counted"]]
+    if len(totals) < EXPECTED_MIN_TASKS:
+        return (f"no history yet ({len(totals)} past {t['size']} task{'' if len(totals) == 1 else 's'} with every "
+                f"session counted; {EXPECTED_MIN_TASKS} needed)")
+    low, _, high = statistics.quantiles(totals, n=4, method="inclusive")
+    return f"{history.compact(low)}-{history.compact(high)}, the middle half of {len(totals)} past {t['size']} tasks"
+
+
 def not_counted_note(n):
     return f"{n} session{'s' if n != 1 else ''} not counted" if n else ""
 
@@ -1440,7 +1459,9 @@ def cmd_ready(args):
     tid = task_number(args[0])
     conn = db()
     try:
-        print(ready_message(conn, tid, get_task(conn, tid)))
+        t = get_task(conn, tid)
+        token_index(refresh=True)  # a session that just finished counts (T380, E4)
+        print(ready_message(conn, tid, t))
     finally:
         conn.close()  # tests run many commands in one process: an open connection warns into their output
 
@@ -1455,6 +1476,10 @@ def ready_message(conn, tid, t):
     def records(hat):
         return session_records(conn, tid, latest[hat]) if hat in latest else (None, None)
     lines = [f"T{tid} ready for you: {t['title']}"]
+    tt = task_tokens(conn, tid)
+    lines.append("Tokens: " + (fmt_usage(tt["total"]) if tt["counted"] else "none counted")
+                 + (f" ({not_counted_note(tt['not_counted'])})" if tt["not_counted"] else "")
+                 + " · expected" + (f" for a {t['size']} task" if t["size"] else "") + f": {expected_tokens(conn, t)}")
     done, _ = records("build")
     lines.append("What changed: " + (f"{one_line(done) or 'none recorded'} (build {rnd('build')})" if "build" in latest else "none recorded"))
     last = conn.execute("SELECT * FROM sessions WHERE task_id=? ORDER BY id DESC", (tid,)).fetchone()
@@ -1910,6 +1935,7 @@ def cmd_spawn(args):
     t = get_task(conn, tid)
     if hold := token_cap_hold(conn, tid):
         die(hold)
+    first = not conn.execute("SELECT 1 FROM sessions WHERE task_id=?", (tid,)).fetchone()
     p = project(kv["repo"])
     repo_path = expand(p["path"])
     brief = Path(kv["brief"]).resolve()
@@ -2075,6 +2101,8 @@ def cmd_spawn(args):
             prompt_ok, prompt_error = False, f"{type(e).__name__}: {e}"
     else:
         prompt_ok, prompt_error = prompt_worker(agent, text)
+    if first:  # says its own reader, so manual.md (always loaded) needs no line for it
+        print(f"expected tokens for T{tid}: {expected_tokens(conn, t)} (pass this on to the user with the start)")
     print(json.dumps({"task": f"T{tid}", "session": f"S{sid}", "agent": agent, "pane": pane_id,
                       "workspace": ws_id, "worktree": str(worktree), "model": model,
                       "effort": effort, "model_choice": model_why, "prompt_ok": prompt_ok}))
@@ -2531,28 +2559,31 @@ def cmd_queue(args):
     if not args or args[0] not in ("list", "first", "drop") or (args[0] != "list" and len(args) < 2):
         die(usage)
     conn = db()
-    waits = hwconductor.waiting_for_slot(conn)
-    if args[0] == "list":
-        for tid, hat, _ in waits:
-            t = conn.execute("SELECT ticket, title FROM tasks WHERE id=?", (tid,)).fetchone()
-            print(f"T{tid:<4} {(t['ticket'] or '').strip() or '-':<12} {hat:<8} {t['title']}")
-        if not waits:
-            print("nothing queued")
-        return
-    require_lock()
-    tid, only = task_number(args[1]), parse_kv(args[2:]).get("hat")
-    hats = [h for t, h, _ in waits if t == tid and only in (None, h)]
-    if not hats:
-        die(f"T{tid} has no queued spawn" + (f" wearing {only}" if only else ""))
-    if args[0] == "first":
-        hwconductor.move_to_head(conn, tid, hats)
-    elif len(hats) > 1:
-        die(f"T{tid} has several queued spawns ({', '.join(hats)}): name one with hat=")
-    else:
-        hwconductor.drop_wait(conn, tid, hats[0])
-    touch_task(conn, tid)
-    conn.commit()
-    print(f"T{tid} {', '.join(hats)} " + ("moved to the head of the queue" if args[0] == "first" else "dropped from the queue"))
+    try:
+        waits = hwconductor.waiting_for_slot(conn)
+        if args[0] == "list":
+            for tid, hat, _ in waits:
+                t = conn.execute("SELECT ticket, title FROM tasks WHERE id=?", (tid,)).fetchone()
+                print(f"T{tid:<4} {(t['ticket'] or '').strip() or '-':<12} {hat:<8} {t['title']}")
+            if not waits:
+                print("nothing queued")
+            return
+        require_lock()
+        tid, only = task_number(args[1]), parse_kv(args[2:]).get("hat")
+        hats = [h for t, h, _ in waits if t == tid and only in (None, h)]
+        if not hats:
+            die(f"T{tid} has no queued spawn" + (f" wearing {only}" if only else ""))
+        if args[0] == "first":
+            hwconductor.move_to_head(conn, tid, hats)
+        elif len(hats) > 1:
+            die(f"T{tid} has several queued spawns ({', '.join(hats)}): name one with hat=")
+        else:
+            hwconductor.drop_wait(conn, tid, hats[0])
+        touch_task(conn, tid)
+        conn.commit()
+        print(f"T{tid} {', '.join(hats)} " + ("moved to the head of the queue" if args[0] == "first" else "dropped from the queue"))
+    finally:
+        conn.close()  # tests run many commands in one process: an open connection warns into their output
 
 
 def close_workspace(ws_id):
@@ -4463,7 +4494,8 @@ def cmd_help(args):
                                      (`configure --plan-approval on`). repo= when the task has a plan per repository
   task show <T> | task list [--all]
   ready <T>                          the message for the user on a finished task, from its records: what changed, how
-                                     QA proved it, what review found, the lines most worth their eyes
+                                     QA proved it, what review found, the lines most worth their eyes; first its
+                                     token total and expected tokens
   log <T|-> <text...> [kind=note]
   q add <T|-> <question...> [session=S] | q answer <Q> <answer...> | q list (first lines) | q show <Q> (whole)
   brief <T> repo= base= branch= [hat=analyst] [force]
@@ -4474,7 +4506,8 @@ def cmd_help(args):
         [model=] [effort=] [kind=]   model/effort come from the runtime's config file (`configure`), else
                                      Claude Code's own default applies; kind (default: the task's worktype) picks the
                                      effort by claude.json effort_by_kind; beyond max_running the task is queued (exit 75):
-                                     it starts by itself when a slot frees (see `queue`)
+                                     it starts by itself when a slot frees (see `queue`). A task's first spawn
+                                     prints its expected tokens (past tasks of its size) before the JSON line
         [hat=plan|build|review|qa|analyst]  the hat the session wears (default build); refused for a second writer
                                      on a worktree, a build of a normal task before its plan is written and checked, a
                                      review/qa before the build's plan is done, or an analyst whose brief has no report

@@ -50,15 +50,26 @@ sections to hats: `profile/bin/check-worker-rules` (profile).
 Find all: `grep -rln "profile_rules_for\|worker_rules_text\|hats: " bin templates profile.template`
 Checked by: `tests/test_hw_worker_rules.py`, `tests/test_hw_worker_skills.py`, `profile/bin/check-worker-rules`
 
+## A task's expected tokens
+Rule: the first `spawn` of a task (no session of it yet) prints `expected tokens for T<id>: … (pass this on to the user
+with the start)` before its JSON line:
+the 25th-75th percentile of the totals of the other `done` tasks of the same `tasks.size` whose every session is
+counted; with fewer than `EXPECTED_MIN_TASKS` (5) such tasks "no history yet (n …; 5 needed)", with no size "no
+range, the task has no size". Reads the token index as it is (no refresh). The ready message repeats it (T380).
+Lives in: `bin/hw: expected_tokens, EXPECTED_MIN_TASKS, cmd_spawn, ready_message`; the line itself tells the coordinator to pass it on (no `manual.md` line: its word budget, E7).
+Find all: `grep -n "expected_tokens\|EXPECTED_MIN_TASKS" bin/hw`
+Checked by: `tests/test_hw_expected_tokens.py: ExpectedTokensTests`, `tests/test_hw_ready.py: ReadyMessageTests`
+
 ## A finished task's ready message
-Rule: `bin/hw ready T<id>` prints four parts from records only, the latest round of each hat ("round N of M"): what
+Rule: `bin/hw ready T<id>` prints, after its title, a tokens line (the task total by `fmt_usage`, "none counted" and
+sessions not counted as the digest says, then its expected tokens; the token index is refreshed first, T380), then four parts from records only, the latest round of each hat ("round N of M"): what
 changed (build's summary; files from read-only git, in the worktree or, once removed, Herdwright's checkout: the
 merge commit the task's `merge` event names, else branch against base), how QA proved it (QA verdict and `done` summary), what review found (verdict, finding count,
 findings file), then up to three lines worth the user's eyes: review finding lines, QA report cases `skipped` or
 `blocked`, `follow-ups` events; "none recorded" / "nothing flagged" when a record is missing. A session's summary is
 `sessions.summary` (set by `record_block`); a `done` event names no session, so for sessions recorded before that
 column it is the last `done` between the session's own `spawn` and `close` that no other session's `close` followed
-(a done may come before its `finish`, T342). Changes no record (T375).
+(a done may come before its `finish`, T342). Changes no record (T375); the index refresh writes only the history cache.
 Lives in: `bin/hw: cmd_ready, ready_message, session_records, changed_files, merge_commit, qa_gaps`; `record_block` —
 `sessions.summary` and the `follow-ups` event.
 Find all: `grep -n "def cmd_ready\|def session_records\|def changed_files\|def qa_gaps\|'follow-ups'" bin/hw`

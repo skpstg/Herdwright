@@ -2,7 +2,9 @@
 proved it, what review found and the lines worth the user's eyes. Every task, file and summary here is made up."""
 import contextlib
 import io
+import json
 import os
+import re
 import tempfile
 import types
 import unittest
@@ -366,6 +368,58 @@ class ReadyMessageTests(unittest.TestCase):
                 self.z.record_block(self.conn, s, {"kind": "DONE", "items": [], "text": "x", "fields": {
                     "Summary": f"Done {i}", "PR": "none", "QA": "ran it", "Follow-ups": nothing}})
         self.assertEqual(self.conn.execute("SELECT count(*) FROM events WHERE kind='follow-ups'").fetchone()[0], 0)
+
+    # --- Story: the ready message says what the task cost (T380)
+
+    def counted(self, sid, *outputs):
+        """Give session sid a Claude Code transcript: one message per figure, each only output tokens."""
+        rid = f"rid-{sid}"
+        self.conn.execute("UPDATE sessions SET claude_session_id=? WHERE id=?", (rid, sid))
+        self.conn.commit()
+        folder = self.root / "home" / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.repo))
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{rid}.jsonl").write_text("".join(json.dumps({
+            "type": "assistant", "timestamp": "2026-12-11T10:00:00Z", "requestId": f"req-{rid}-{n}",
+            "message": {"id": f"{rid}-m{n}", "role": "assistant", "model": "model-a", "content": [],
+                        "usage": {"input_tokens": 0, "output_tokens": o, "cache_creation_input_tokens": 0,
+                                  "cache_read_input_tokens": 0}}}) + "\n" for n, o in enumerate(outputs)))
+
+    def test_the_message_shows_the_tasks_token_total(self):
+        self.normal()
+        for sid in (1, 2, 3, 4):
+            self.counted(sid, 1_000_000)
+        out, code = self.ready()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines()[1], f"Tokens: {self.z.fmt_usage({'output': 4_000_000})} · expected for a "
+                         "normal task: no history yet (0 past normal tasks with every session counted; 5 needed)")
+        for n in range(5):  # past normal tasks, each with one counted session; T20 itself is not one of them
+            tid = 30 + n
+            self.conn.execute("INSERT INTO tasks(id,title,status,size,created_at,updated_at) VALUES (?,'past','done','normal',?,?)",
+                              (tid, TS, TS))
+            sid = self.conn.execute("INSERT INTO sessions(task_id,repo,base,branch,worktree,agent,status,created_at,updated_at) "
+                                    "VALUES (?,'repo','main','b',?,'a','closed',?,?)", (tid, str(self.repo), TS, TS)).lastrowid
+            self.counted(sid, (n + 1) * 10_000_000)
+        out, _ = self.ready()
+        self.assertTrue(out.splitlines()[1].endswith(
+            " · expected for a normal task: 20.0M-40.0M, the middle half of 5 past normal tasks"), out)
+        self.assertLessEqual(len(out.splitlines()), 12, out)
+
+    def test_a_token_total_names_sessions_not_counted(self):
+        self.normal()
+        out, _ = self.ready()
+        self.assertTrue(out.splitlines()[1].startswith("Tokens: none counted (4 sessions not counted) · expected"), out)
+        for sid in (1, 2, 3):
+            self.counted(sid, 1_000_000)
+        out, _ = self.ready()
+        self.assertTrue(out.splitlines()[1].startswith(
+            f"Tokens: {self.z.fmt_usage({'output': 3_000_000})} (1 session not counted) · expected"), out)
+
+    def test_the_token_total_is_fresh(self):
+        self.normal()
+        self.counted(2, 1_000_000)
+        self.assertIn(f"Tokens: {self.z.fmt_usage({'output': 1_000_000})} ", self.ready()[0])
+        self.counted(2, 1_000_000, 2_000_000)  # the session went on after the index was built
+        self.assertIn(f"Tokens: {self.z.fmt_usage({'output': 3_000_000})} ", self.ready()[0])
 
     # --- existing behaviour to protect
 

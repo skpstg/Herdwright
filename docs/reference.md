@@ -268,6 +268,10 @@ runtimes' transcripts, which reads a transcript again only when it changed. No f
   block (plan, build, qa, review, analyst). A worker's DONE reaches the coordinator with the task's tokens so far and
   that session's own.
   <!-- test: test_hw_tokens.py::TokenTests.test_digest_line_shows_the_tasks_tokens_kept_apart; test_hw_tokens.py::TokenTests.test_digest_line_names_sessions_not_counted; test_hw_tokens.py::TokenTests.test_task_show_lists_tokens_per_session_and_per_step; test_hw_tokens.py::TokenTests.test_subagent_tokens_count_into_their_session; test_hw_tokens.py::TokenTests.test_done_text_carries_the_task_and_session_tokens -->
+- **Expected tokens**: when a task's first session starts, Herdwright tells you the range past tasks of its size took
+  (the middle half of the done tasks whose every session was counted, from at least 5 of them), or says plainly there
+  is no history yet or the task has no size. `bin/hw ready T<id>` shows the task's total and that range together.
+  <!-- test: test_hw_expected_tokens.py::ExpectedTokensTests.test_first_spawn_shows_the_range_of_past_tasks_of_its_size; test_hw_expected_tokens.py::ExpectedTokensTests.test_too_few_past_tasks_says_no_history_yet; test_hw_expected_tokens.py::ExpectedTokensTests.test_only_done_fully_counted_tasks_make_the_range; test_hw_expected_tokens.py::ExpectedTokensTests.test_a_task_without_a_size_gets_no_range; test_hw_expected_tokens.py::ExpectedTokensTests.test_a_later_session_prints_no_range; test_hw_ready.py::ReadyMessageTests.test_the_message_shows_the_tasks_token_total; test_hw_ready.py::ReadyMessageTests.test_a_token_total_names_sessions_not_counted; test_hw_ready.py::ReadyMessageTests.test_the_token_total_is_fresh -->
 - **The coordinator's own use** is reported apart, on a `Coordinator:` line in `status` (today, and since records
   began), and is in no task's figure: one coordinator session serves every task at once. Each session that takes the
   lock is recorded for this, so the count starts from the first start after this feature.

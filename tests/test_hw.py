@@ -2049,6 +2049,19 @@ class QueueCommandTests(unittest.TestCase):
         self.queue("list")
         self.assertEqual(self.output.getvalue(), "nothing queued\n")
 
+    def test_queue_closes_its_connection(self):
+        """An open connection warns into the output of a later test when it is collected (T380)."""
+        self.queued((20, "qa"))
+        opened, real = [], self.z.db
+        with patch.object(self.z, "db", side_effect=lambda: opened.append(real()) or opened[-1]):
+            for args in (["list"], ["first", "T20"], ["drop", "T21"]):
+                with contextlib.suppress(SystemExit):
+                    self.queue(*args)
+        self.assertEqual(len(opened), 3)
+        for conn in opened:
+            with self.assertRaises(sqlite3.ProgrammingError):  # closed
+                conn.execute("SELECT 1")
+
     def test_first_moves_a_wait_to_the_head(self):
         conn = self.queued((20, "qa"), (21, "qa"))
         self.queue("first", "T21")
