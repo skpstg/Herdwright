@@ -9,6 +9,7 @@
 | change folder plan | an AI-DLC change's plan, `ai-workspace/changes/<change>/plan.md` in the worktree | `CHANGE_FOLDER_PLAN`, `HW_PLAN` | `bin/lib/hwlib.py`, `bin/lib/hwdeny.py: own_plan` |
 | finish | the end of a hat session: checks the plan, records a verdict | `finish` | `bin/lib/hwemployee.py` |
 | verdict | a review's or QA's result: `clean` or `blockers` | `VERDICTS` | `bin/lib/hwemployee.py` |
+| ready message | the short message on a finished task: what changed, how QA proved it, what review found, lines worth the user's eyes | `cmd_ready` | `bin/hw` |
 | core / profile | shared code on `main` / one user's data, never on `main` | `PROFILE_ENTRY`, `core_tree` | `bin/lib/hwlib.py` |
 | token figure | a session's, step's or task's tokens: input, output, cache-write, cache-read kept apart, then the total | `fmt_usage`, `TOKEN_PARTS`, `session_tokens`, `task_tokens` | `bin/hw`, `bin/hw-history` (the one transcript reader and its index) |
 | token cap | tokens (all four kinds) a task may use before the watcher stops it and asks the user; per task, off until set, liftable for one or every task | `tasks.token_cap`, `token_caps` (settings), `token_cap_check`, `token_cap_hold` | `bin/hw` |

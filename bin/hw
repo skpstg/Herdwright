@@ -1364,6 +1364,110 @@ def cmd_task(args):
     write_status(conn)
 
 
+READY_EYES = 3  # the two or three lines most worth the user's eyes (T375, P1/P2)
+FINDING_LINE = re.compile(r"^\s*- (\[[^\]]+\] .+)$", re.M)  # a findings draft's `- [<tag>] path:line text`
+
+
+def one_line(text, width=160):
+    first = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+    return first if len(first) <= width else first[:width - 1] + "…"
+
+
+def session_records(conn, tid, sid):
+    """(done summary, findings file) of session sid from the task's events, each None when not recorded. A done event
+    names no session: it belongs to the latest finish event before it (hw-employee finish, then the HW:DONE)."""
+    owner, done, findings = None, None, None
+    for e in conn.execute("SELECT kind, text FROM events WHERE task_id=? AND kind IN ('finish','done','findings') ORDER BY id", (tid,)):
+        if e["kind"] == "finish":
+            owner = e["text"].split()[0]
+        elif e["kind"] == "done" and owner == f"S{sid}":
+            done = e["text"]
+        elif e["kind"] == "findings" and e["text"].startswith(f"S{sid} ") and ": " in e["text"]:
+            findings = Path(e["text"].split(": ", 1)[1].strip())
+    return done, findings
+
+
+def changed_files(conn, tid, s):
+    """The files the task's branch changes, read-only from git in its worktree: once merged, the merge commit the task's
+    merge event names (its branch may be gone), else the branch against its base. None when git has neither."""
+    if not s or not Path(s["worktree"]).is_dir():
+        return None
+    def git(*a):
+        return run(["git", "-C", s["worktree"], *a], check=False)
+    merged = conn.execute("SELECT text FROM events WHERE task_id=? AND kind='merge' ORDER BY id DESC", (tid,)).fetchone()
+    if merged and (m := re.match(r"\S+ ([0-9a-f]{7,}) into ([^\s;]+)", merged["text"])):
+        for line in git("log", "--merges", "--ancestry-path", "--format=%H %P", f"{m[1]}..{m[2]}").stdout.splitlines():
+            h, *parents = line.split()
+            if len(parents) > 1 and parents[1].startswith(m[1]):
+                r = git("diff", "--name-only", f"{h}^1...{h}^2")
+                return r.stdout.split() if r.returncode == 0 else None
+    r = git("diff", "--name-only", f"{s['base']}...{s['branch']}")
+    return r.stdout.split() if r.returncode == 0 else None
+
+
+def qa_gaps(text):
+    """The cases of a QA report (hw-qa's `### <n>. <case>` ... `Result:`) that QA skipped or was blocked on."""
+    out = []
+    for case in text.split("\n### ")[1:]:
+        if m := re.search(r"^Result: (skipped|blocked)\b", case, re.M):
+            out.append(f"QA could not check: {case.splitlines()[0].strip()} ({m[1]})")
+    return out
+
+
+def cmd_ready(args):
+    """`ready <T>`: the message for the user on a finished task, from its records only (T375): what changed, how QA
+    proved it, what review found (the latest round of each), and the lines most worth their eyes, in a fixed order:
+    unfixed review findings, what QA could not check, the workers' follow-ups. Reads; changes no record."""
+    if not args:
+        die("ready <T>")
+    conn = db()
+    tid = task_number(args[0])
+    t = get_task(conn, tid)
+    rounds = {hat: conn.execute("SELECT * FROM sessions WHERE task_id=? AND hat=? ORDER BY id", (tid, hat)).fetchall()
+              for hat in ("plan", "build", "review", "qa")}
+    latest = {hat: rs[-1] for hat, rs in rounds.items() if rs}
+    def rnd(hat):
+        return f"round {len(rounds[hat])} of {len(rounds[hat])}"
+    def records(hat):
+        return session_records(conn, tid, latest[hat]["id"]) if hat in latest else (None, None)
+    lines = [f"T{tid} ready for you: {t['title']}"]
+    done, _ = records("build")
+    lines.append("What changed: " + (f"{one_line(done) or 'none recorded'} (build {rnd('build')})" if "build" in latest else "none recorded"))
+    last = conn.execute("SELECT * FROM sessions WHERE task_id=? ORDER BY id DESC", (tid,)).fetchone()
+    files = changed_files(conn, tid, last)
+    lines.append(f"  Files ({len(files)}): " + ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+                 if files else "  Files: none recorded")
+    eyes = []
+    qa_done, qa_file = records("qa")
+    lines.append("How QA proved it: " + (f"{latest['qa']['verdict'] or 'no verdict'} ({rnd('qa')}): {one_line(qa_done) or 'none recorded'}"
+                                         if "qa" in latest else "none recorded"))
+    _, review_file = records("review")
+    if "review" not in latest:
+        lines.append("What review found: none recorded")
+    else:
+        verdict = latest["review"]["verdict"] or "no verdict"
+        if review_file is None:
+            lines.append(f"What review found: {verdict}, no findings file ({rnd('review')})")
+        elif not review_file.is_file():
+            lines.append(f"What review found: {verdict} ({rnd('review')}), findings file missing: {review_file}")
+        else:
+            found = FINDING_LINE.findall(review_file.read_text(errors="replace"))
+            lines.append(f"What review found: {verdict}, {len(found)} finding{'' if len(found) == 1 else 's'} ({rnd('review')}): {review_file}")
+            eyes += [f"review: {one_line(f)}" for f in found]
+    if qa_file and qa_file.is_file():
+        eyes += qa_gaps(qa_file.read_text(errors="replace"))
+    ids = {f"S{s['id']}" for s in latest.values()}
+    for e in conn.execute("SELECT text FROM events WHERE task_id=? AND kind='follow-ups' ORDER BY id", (tid,)):
+        sid, _, text = e["text"].partition(": ")
+        if sid in ids and f"follow-up: {one_line(text)}" not in eyes:
+            eyes.append(f"follow-up: {one_line(text)}")
+    lines.append("Worth your eyes:")
+    lines += [f"  - {e}" for e in eyes[:READY_EYES]] or ["  - nothing flagged"]
+    if len(eyes) > READY_EYES:
+        lines.append(f"  - and {len(eyes) - READY_EYES} more")
+    print("\n".join(lines))
+
+
 def cmd_log(args):
     if len(args) < 2:
         die("log <task-id|-> <text> [kind=note]")
@@ -2827,6 +2931,10 @@ def record_block(conn, s, block, again=()):
     summary = f.get("Summary", "").strip()
     if not conn.execute("SELECT 1 FROM events WHERE task_id=? AND kind='done' AND text=?", (tid, summary)).fetchone():
         log_event(conn, tid, "done", summary or "(no summary)")
+    follow_ups = f.get("Follow-ups", "").strip()
+    if follow_ups and follow_ups.lower() not in ("none", "-") and not conn.execute(
+            "SELECT 1 FROM events WHERE task_id=? AND kind='follow-ups' AND text=?", (tid, f"S{sid}: {follow_ups}")).fetchone():
+        log_event(conn, tid, "follow-ups", f"S{sid}: {follow_ups}")  # kept for `ready` (T375)
     conn.execute("UPDATE sessions SET status='finished', updated_at=? WHERE id=?", (now(), sid))
     out = [f"HW:DONE · {summary}"]
     url = re.search(r"https?://\S+", f.get("PR", ""))
@@ -4327,6 +4435,8 @@ def cmd_help(args):
   plan approve <T> [repo=<repo>] "<words>"   the user's approval of the plan, needed only when they switched it on
                                      (`configure --plan-approval on`). repo= when the task has a plan per repository
   task show <T> | task list [--all]
+  ready <T>                          the message for the user on a finished task, from its records: what changed, how
+                                     QA proved it, what review found, the lines most worth their eyes
   log <T|-> <text...> [kind=note]
   q add <T|-> <question...> [session=S] | q answer <Q> <answer...> | q list (first lines) | q show <Q> (whole)
   brief <T> repo= base= branch= [hat=analyst] [force]
@@ -4422,7 +4532,7 @@ Task states:    """ + ", ".join(TASK_STATES) + """
 Session states: """ + ", ".join(SESSION_STATES))
 
 
-COMMANDS = {"task": cmd_task, "log": cmd_log, "q": cmd_q, "spawn": cmd_spawn, "session": cmd_session, "queue": cmd_queue,
+COMMANDS = {"task": cmd_task, "ready": cmd_ready, "log": cmd_log, "q": cmd_q, "spawn": cmd_spawn, "session": cmd_session, "queue": cmd_queue,
             "prompt": cmd_prompt, "relay": cmd_relay, "relay-post": cmd_relay_post, "plan": cmd_plan, "gate": cmd_gate, "merge": cmd_merge, "close": cmd_close, "adopt": cmd_adopt, "watch": cmd_watch, "status": cmd_status,
             "brief": cmd_brief, "landed": cmd_landed, "doctor": cmd_doctor, "tidy": cmd_tidy, "ack": cmd_ack, "hook": cmd_hook, "paths": cmd_paths, "start": cmd_start, "first-run": cmd_first_run, "repo": cmd_repo, "setup-done": cmd_setup_done, "coordinator": cmd_coordinator, "runtime": cmd_runtime, "configure": cmd_configure, "name": cmd_name, "lock": cmd_lock, "help": cmd_help}
 
