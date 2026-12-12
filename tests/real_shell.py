@@ -22,7 +22,10 @@ class Scratch:
         (self.template / "mark").write_text('#!/bin/sh\ntouch "$(dirname "$0")/ran"\n')
         subprocess.run("git init -q -b main home && mkdir home/kept && touch home/kept/f && git -C home add kept && "
                        "git -C home -c user.name=t -c user.email=t@t commit -q -m root && "
-                       "git clone -q repo clone && git -C clone remote set-url origin ../repo",
+                       "git clone -q repo clone && git -C clone remote set-url origin ../repo && "
+                       # git commit/push would leave a detached maintenance child in a repo after the line returns; the
+                       # repo's own config, as a push's receiving side drops Scratch.env's GIT_CONFIG_* (QA S1351)
+                       "for r in repo home clone; do git -C $r config maintenance.autoDetach false; done",
                        shell=True, cwd=self.template, check=True)
         (self.template / "home" / "sub").mkdir()
         (self.template / "home" / "+1").mkdir()
@@ -31,7 +34,7 @@ class Scratch:
         self.repo, self.home = self.top / "repo", self.top / "home"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
-            # git push/commit would leave a detached maintenance child running in the repo after the line returns
+            # the same for a repo a case line makes itself (see the template repos' config above)
             "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.autoDetach", "GIT_CONFIG_VALUE_0": "false"}
         self.fresh()
 
@@ -41,7 +44,9 @@ class Scratch:
             try:
                 shutil.rmtree(self.top)
             except OSError as error:  # name what is left, so the next such failure shows its culprit (T368)
-                error.add_note("left under the scratch folder:\n" + "\n".join(sorted(map(str, self.top.rglob("*")))))
+                # os.walk skips a folder it cannot read, so the listing never hides the delete's own error
+                left = sorted(os.path.join(d, n) for d, dirs, files in os.walk(self.top) for n in dirs + files)
+                error.add_note("left under the scratch folder:\n" + "\n".join(left))
                 raise
         shutil.copytree(self.template, self.top, symlinks=True)
 

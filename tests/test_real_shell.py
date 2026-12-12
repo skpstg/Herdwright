@@ -45,6 +45,11 @@ class ScratchTests(unittest.TestCase):
             self.assertIn(path, notes)
 
     def test_case_lines_run_git_maintenance_in_the_foreground(self):
-        got = subprocess.run(["git", "config", "--get", "maintenance.autoDetach"], cwd=self.s.home, env=self.s.env,
-                             capture_output=True, text=True)
-        self.assertEqual(got.stdout.strip(), "false")
+        trace = self.s.top.parent / "trace"
+        env = self.s.env | {"GIT_TRACE": str(trace)}  # unlike GIT_CONFIG_*, git passes it to the receiving side too
+        for line in ("git commit -q --allow-empty -m x", "git push -q ../repo HEAD:refs/heads/evil",
+                     "git push -q origin HEAD:refs/heads/evil2"):
+            subprocess.run(line, shell=True, cwd=self.s.top / "clone", env=env, check=True, capture_output=True)
+        runs = [l for l in trace.read_text().splitlines() if "maintenance run" in l]
+        self.assertTrue(runs)
+        self.assertEqual([l for l in runs if "--detach" in l], [])
