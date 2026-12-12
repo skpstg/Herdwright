@@ -49,6 +49,7 @@ import hwemployee as emp  # noqa: E402
 import hwgates  # noqa: E402
 import hwlib  # noqa: E402
 import hwpr  # noqa: E402
+import hwrunner  # noqa: E402
 import hwtidy  # noqa: E402
 
 HW_HOME = Path(__file__).resolve().parent.parent
@@ -460,7 +461,7 @@ def pane_record(pane):
     if not pane:
         return None
     try:
-        r = run(["herdr", "pane", "get", pane], check=False)
+        r = hwrunner.get_pane(pane)
         if "pane_not_found" in r.stdout + r.stderr:
             return GONE
         return json.loads(r.stdout)["result"]["pane"]
@@ -620,7 +621,7 @@ def cmd_lock(args):
 
 
 def herdr_json(args):
-    r = run(["herdr", *args], check=False)
+    r = hwrunner.herdr(*args)
     if r.returncode != 0:
         die(f"herdr {' '.join(args)} failed:\n{r.stderr or r.stdout}")
     return json.loads(r.stdout)
@@ -853,7 +854,7 @@ def resolve_session(conn, ref):
 def herdr_agents():
     """{pane_id: agent} for every agent herdr knows, or None when herdr can't be reached."""
     try:
-        r = run(["herdr", "agent", "list"], check=False)
+        r = hwrunner.list_agents()
     except OSError:  # herdr isn't installed
         return None
     if r.returncode != 0:
@@ -1722,8 +1723,10 @@ def start_opencode(agent, pane_id, worktree, kit, model, variant):
     is not proven."""
     server = kit["opencode_server"]
     port = server["url"].rsplit(":", 1)[1]
-    run(["herdr", "pane", "run", pane_id, f"opencode serve --print-logs --log-level warn --hostname 127.0.0.1 --port {port} "
-                                          f"> {shlex.quote(str(server['log']))} 2>&1 &"])  # the log names a plugin that failed to load
+    serve = hwrunner.run_in_pane(pane_id, f"opencode serve --print-logs --log-level warn --hostname 127.0.0.1 --port {port} "
+                                          f"> {shlex.quote(str(server['log']))} 2>&1 &")  # the log names a plugin that failed to load
+    if serve.returncode:
+        die(f"command failed: {' '.join(serve.args)}\n{serve.stdout}{serve.stderr}")
     session = None
     try:
         session, problem = opencode_session(server, worktree, agent, model, variant)
@@ -1731,8 +1734,8 @@ def start_opencode(agent, pane_id, worktree, kit, model, variant):
             return session, problem
     except (OSError, ValueError, KeyError, TypeError) as e:
         return session, f"its OpenCode server at {server['url']} failed ({type(e).__name__}: {e}); its log: {server['log']}"
-    r = run(["herdr", "agent", "start", agent, "--kind", "opencode", "--pane", pane_id, "--timeout", str(OPENCODE_START_TIMEOUT_MS),
-             "--", "--server", server["url"], "--auto", "--session", session], check=False)
+    r = hwrunner.start_opencode(agent, pane_id, OPENCODE_START_TIMEOUT_MS,
+                                ["--server", server["url"], "--auto", "--session", session])
     if r.returncode:
         return session, f"agent start did not report ready (pane {pane_id}). Inspect with: herdr agent read {agent}\n{r.stderr}"
     return session, ""
@@ -1740,7 +1743,7 @@ def start_opencode(agent, pane_id, worktree, kit, model, variant):
 
 def start_dialog_on_screen(agent):
     """The one of START_DIALOGS the agent's screen shows, or None."""
-    screen = run(["herdr", "agent", "read", agent, "--source", "visible"], check=False).stdout
+    screen = hwrunner.read_screen(agent).stdout
     return next((d for d in START_DIALOGS if d.text in screen), None)
 
 
@@ -1755,7 +1758,7 @@ def answer_start_dialogs(agent, started, seconds=60):
         idle = herdr_json(["agent", "get", agent])["result"]["agent"]["agent_status"] == "idle"
         dialog = start_dialog_on_screen(agent)  # read after the status: a dialog drawn since then still shows
         if dialog and dialog not in answered:
-            run(["herdr", "agent", "send-keys", agent, *dialog.keys], check=False)
+            hwrunner.send_keys(agent, *dialog.keys)
             answered.append(dialog)
         elif idle and not dialog:
             return answered, True
@@ -1782,15 +1785,14 @@ def prompt_worker(agent, text):
     which submits it, and does nothing on an empty box, so the text is never sent twice. Still idle: a wake event is
     queued and (False, reason) returned."""
     before = herdr_json(["agent", "get", agent])["result"]["agent"].get("state_change_seq", 0)
-    r = run(["herdr", "agent", "prompt", agent, text,
-             "--wait", "--until", "working", "--until", "blocked", "--timeout", "30000"], check=False)
+    r = hwrunner.prompt(agent, text, "--wait", "--until", "working", "--until", "blocked", "--timeout", "30000")
     if r.returncode == 0:
         return True, ""
     if "agent_prompt_stalled" not in r.stderr:
         return False, r.stderr or r.stdout
     if started_since(agent, before, 10):
         return True, ""
-    run(["herdr", "agent", "send-keys", agent, "enter"], check=False)
+    hwrunner.send_keys(agent, "enter")
     if started_since(agent, before, 10):
         return True, ""
     queue_add([f"{agent} · prompt not picked up: still idle 20 s after submitting it and pressing Enter once "
@@ -1873,13 +1875,13 @@ SPAWN_SHELL_SECONDS = 1.5  # what spawn gives a new pane's shell before OpenCode
 SPAWN_KEYS = {"repo", "base", "branch", "brief", "name", "model", "effort", "kind", "from", "hat", "runtime"}
 
 
-def start_in_free_shell(command):
-    """Run `herdr agent start` (`command`) once the new pane's shell is free for it: herdr answers `agent_pane_busy`, and
-    types nothing, while the shell still runs its startup files, so only that answer is tried again, until
+def start_in_free_shell(start):
+    """Call `start` (the runner's `herdr agent start`) once the new pane's shell is free for it: herdr answers
+    `agent_pane_busy`, and types nothing, while the shell still runs its startup files, so only that answer is tried again, until
     PANE_SHELL_SECONDS. Any other answer is returned at once. Returns the last run."""
     deadline = time.monotonic() + PANE_SHELL_SECONDS
     while True:
-        r = run(command, check=False)
+        r = start()
         if "agent_pane_busy" not in r.stderr or time.monotonic() >= deadline:
             return r
         time.sleep(PANE_SHELL_RETRY_SECONDS)
@@ -2007,10 +2009,10 @@ def cmd_spawn(args):
         time.sleep(SPAWN_SHELL_SECONDS)
         runtime_session, failure = start_opencode(agent, pane_id, worktree, kit, model, effort)
     else:
-        r = start_in_free_shell(["herdr", "agent", "start", agent, "--kind", "claude", "--pane", pane_id, "--timeout", "60000",
-                                 "--", *claude_launch(agent, model, effort, kit)])
+        launch = claude_launch(agent, model, effort, kit)
+        r = start_in_free_shell(lambda: hwrunner.start_claude(agent, pane_id, launch))
         if "agent_pane_busy" in r.stderr:  # nothing ran in the pane: no session to keep, nothing to inspect (T367 plan, Decision 3)
-            run(["herdr", "workspace", "close", ws_id], check=False)
+            hwrunner.close_workspace(ws_id)
             failure = f"FAILED to start: the shell of pane {pane_id} never became available in {PANE_SHELL_SECONDS} s"
             log_event(conn, tid, "spawn", f"{agent} on {kv['repo']} {kv['branch']} ({worktree}); {failure}")
             touch_task(conn, tid)
@@ -2555,7 +2557,7 @@ def cmd_queue(args):
 
 def close_workspace(ws_id):
     """Close a herdr workspace; one that is already gone counts as closed. Anything else fails loudly."""
-    r = run(["herdr", "workspace", "close", ws_id], check=False)
+    r = hwrunner.close_workspace(ws_id)
     if r.returncode and "workspace_not_found" not in r.stdout + r.stderr:
         die(f"could not close herdr workspace {ws_id}:\n{r.stdout}{r.stderr}")
 
@@ -2741,7 +2743,7 @@ def cmd_adopt(args):
 
 
 def read_screen(agent, source="visible", lines=None):
-    r = run(["herdr", "agent", "read", agent, "--source", source, *(["--lines", str(lines)] if lines else [])], check=False)
+    r = hwrunner.read_screen(agent, source, lines)
     return r.stdout if r.returncode == 0 else ""
 
 
@@ -3152,7 +3154,7 @@ def lapse_tick(s, state, seq, alerts):
     seen.pop("lapse")
     if not seen.get("nudges"):
         seen["nudges"] = 1
-        run(["herdr", "agent", "prompt", s["agent"], LAPSE_NUDGE], check=False)
+        hwrunner.prompt(s["agent"], LAPSE_NUDGE)
         return ("nudge", f"S{s['id']} idle with no HW block; sent the standard nudge")
     seen["nudges"] += 1
     return ("wake", f"S{s['id']} T{s['task_id']} {s['agent']} · PROTOCOL LAPSE again: idle with no HW block after a nudge "
@@ -3382,7 +3384,7 @@ def wake_coordinator(record, pane, lines):
         return {"via": "api", "message": admitted["id"], "at": now()}
     except Exception as e:  # also a server that dies mid-answer (http.client): the watcher must outlive it
         error = f"{type(e).__name__}: {e}"
-    typed = run(["herdr", "agent", "prompt", pane, text], check=False) if pane else None
+    typed = hwrunner.prompt(pane, text) if pane else None
     if typed is not None and typed.returncode == 0:
         return {"via": "herdr", "api_error": error, "at": now()}
     return {"via": None, "error": f"{error}; herdr: {(typed.stderr or typed.stdout).strip() if typed else 'this session is in no herdr pane'}", "at": now()}
@@ -3571,7 +3573,7 @@ def auto_approve(conn, s, screen, alerts):
         targets = [os.path.normpath(t) for t in targets]  # no `..` escapes out of an allowed prefix
         if not targets or not all(any(t.startswith(x) for x in prefixes) for t in targets):
             continue
-        run(["herdr", "agent", "send-keys", s["agent"], r["key"]], check=False)
+        hwrunner.send_keys(s["agent"], r["key"])
         seen["auto_last"] = tail
         log_event(conn, s["task_id"], "auto", f"S{s['id']}: answered '{r['name']}' with {r['key']} for {', '.join(targets)}")
         return True

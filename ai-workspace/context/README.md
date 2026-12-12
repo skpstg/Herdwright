@@ -5,7 +5,8 @@ SQLite DB and runs the work through worker sessions in herdr, each wearing one h
 Everything the coordinator does by rule is a script in `bin/`; the model is used only for judgment.
 
 ## External systems
-- herdr (terminal workspaces and agent panes): `bin/hw` (`herdr_json`, `run`).
+- herdr (terminal workspaces and agent panes): only `bin/lib/hwrunner.py` runs it (`tests/test_hw_runner.py` guards
+  that); callers ask it by what they want done (start, prompt, send keys, read, list, close).
 - Claude Code or OpenCode, the runtime of the coordinator and its workers (`runtime` in the profile's `config/settings.json`): `bin/hw` (`claude_launch`, `start_opencode`).
 - GitHub through `gh`: `bin/lib/hwpr.py`, `bin/hw-pr`. git: `bin/lib/hwlib.py` (`git`), `bin/hw-guard`.
 - The profile (`profile/`, or `HW_PROFILE_DIR`): the user's data, DB `db/hw.db`, briefs and config. Not core: it is
@@ -14,16 +15,17 @@ Everything the coordinator does by rule is a script in `bin/`; the model is used
 ## Codemap
 | Module | Path | Purpose | Depends on | Entry point |
 |---|---|---|---|---|
-| hw | `bin/hw` | task DB, spawn, watch, relay, close, plan check, token figures and cap, the ready message on a finished task | hw-history, hwconductor, hwdeny, hwemployee, hwgates, hwlib, hwpr, hwtidy | `bin/hw help` |
+| hw | `bin/hw` | task DB, spawn, watch, relay, close, plan check, token figures and cap, the ready message on a finished task | hw-history, hwconductor, hwdeny, hwemployee, hwgates, hwlib, hwpr, hwrunner, hwtidy | `bin/hw help` |
 | hw-history | `bin/hw-history` | the one transcript reader: an incremental index of each session's tokens, tools and commands, the coordinator's use; `insights`: where one task's tokens went, read on demand; `last_text`: the text a Claude Code turn ended with, which the watcher reads to tell this turn's HW:WAITING (`bin/hw: turn_text`, read before the turn-end re-check, then `turn_wait`); `bin/hw` loads it as a module (`load_sibling`) | hwlib | `hw-history --help` |
-| hw-employee | `bin/hw-employee`, `bin/lib/hwemployee.py` | a hat session's skills and `finish` | hwlib | `hw-employee --help` |
+| hw-employee | `bin/hw-employee`, `bin/lib/hwemployee.py` | a hat session's skills and `finish` | hwlib, hwrunner | `hw-employee --help` |
 | hw-deny | `bin/hw-deny`, `bin/lib/hwdeny.py` | a hat's deny policy as a PreToolUse hook or OpenCode plugin | hwgates, hwlib, hwshell | hook |
 | hw-pretool | `bin/hw-pretool` | keeps the coordinator from doing the work itself | hwdeny, hwlib, hwshell | hook |
 | hw-plan | `bin/hw-plan` | plan check, tick and progress | hwlib | `hw-plan --help` |
 | gates | `bin/lib/hwgates.py` | written rules turned into refusals (assignment, merge gate) | hwemployee, hwlib | library |
 | conductor | `bin/lib/hwconductor.py` | moves a task from plan to build to review/QA | hwlib | library |
 | tidy | `bin/lib/hwtidy.py` | finds the profile lines `bin/hw tidy` proposes to drop (duplicate, enforced, stale) and drops accepted ones from text | none | library |
-| shared | `bin/lib/hwlib.py` | paths, git, plans, answers, AI-DLC detection | none | library |
+| shared | `bin/lib/hwlib.py` | paths, git, plans, answers, AI-DLC detection | hwrunner (`live_agents`) | library |
+| runner | `bin/lib/hwrunner.py` | the one module that runs herdr; another runner is added here | hwlib (`run_bounded`) | library |
 | shell grammar | `bin/lib/hwshell.py` | reads a command line for the guards | none | library |
 | hats | `templates/hats/<hat>/` | charter `hat.md`, `capabilities.json` (skills, deny, subagents), skills | | |
 | worker texts | `templates/` | worker rules, brief templates, shared skills, `aidlc-layer.md` | | |

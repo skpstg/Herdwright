@@ -680,7 +680,7 @@ class WakeTests(CoordinatorCase):
         self.assertEqual((receipt["via"], receipt["api_error"]), ("herdr", "ConnectionRefusedError: connection refused"))
         self.assertEqual(self.herdr_calls[-1], ["herdr", "agent", "prompt", "w1:p1", f"{self.z.WAKE_HEADING}\n[E1] S1 asks"])
         failed = subprocess.CompletedProcess([], 1, "", "agent_not_found")
-        with patch.object(self.z, "run", return_value=failed):
+        with patch.object(self.z.hwrunner, "run", return_value=failed):
             receipt = self.z.wake_coordinator(self.RECORD, "w1:p1", ["[E1] S1 asks"])
         self.assertEqual((receipt["via"], receipt["error"]), (None, "ConnectionRefusedError: connection refused; herdr: agent_not_found"))
         self.assertIn("this session is in no herdr pane", self.z.wake_coordinator(self.RECORD, None, ["[E1] S1 asks"])["error"])

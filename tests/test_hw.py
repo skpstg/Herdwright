@@ -54,7 +54,7 @@ class HwTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 127, "", "herdr: not found")
             pane = {"agent_session": {"value": session}} if session else {}
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": {"pane": pane}}), "")
-        return patch.object(self.z, "run", side_effect=fake)
+        return patch.object(self.z.hwrunner, "run", side_effect=fake)
 
     def test_me_takes_the_session_from_the_herdr_pane(self):
         env = {"CLAUDE_PID": "100", "CLAUDE_CODE_SESSION_ID": "helper", "HERDR_PANE_ID": "w1:p1"}
@@ -249,7 +249,7 @@ class HwTests(unittest.TestCase):
             with self.subTest(after=after):
                 before = {"result": {"agent": {"state_change_seq": 10}}}
                 with patch.object(self.z, "herdr_json", side_effect=[before, {"result": {"agent": after}}]), \
-                        patch.object(self.z, "run", return_value=subprocess.CompletedProcess(
+                        patch.object(self.z.hwrunner, "run", return_value=subprocess.CompletedProcess(
                             [], 1, "", "agent_prompt_stalled")) as run:
                     self.assertEqual(self.z.prompt_worker("qa", "brief"), (True, ""))
                     run.assert_called_once()
@@ -267,7 +267,7 @@ class HwTests(unittest.TestCase):
 
         gets = iter([{"state_change_seq": 10}, *states])
         get = lambda args: {"result": {"agent": next(gets, states[-1] if states else None)}}
-        with patch.object(self.z, "run", side_effect=run), patch.object(self.z, "herdr_json", side_effect=get), \
+        with patch.object(self.z.hwrunner, "run", side_effect=run), patch.object(self.z, "herdr_json", side_effect=get), \
                 patch.object(self.z.time, "sleep"):
             result = self.z.prompt_worker("qa", "brief")
         enters = [c for c in calls if c[2:] == ["send-keys", "qa", "enter"]]
@@ -291,7 +291,7 @@ class HwTests(unittest.TestCase):
 
     def test_prompt_failure_is_reported(self):
         with patch.object(self.z, "herdr_json", return_value={"result": {"agent": {}}}), \
-                patch.object(self.z, "run", return_value=subprocess.CompletedProcess([], 1, "", "agent_blocked")):
+                patch.object(self.z.hwrunner, "run", return_value=subprocess.CompletedProcess([], 1, "", "agent_blocked")):
             self.assertEqual(self.z.prompt_worker("qa", "brief"), (False, "agent_blocked"))
 
     def session(self):
@@ -307,9 +307,9 @@ class HwTests(unittest.TestCase):
 
     def test_closing_a_workspace_that_is_already_gone_succeeds(self):
         gone = subprocess.CompletedProcess([], 1, '{"error":{"code":"workspace_not_found"}}', "")
-        with patch.object(self.z, "run", return_value=gone):
+        with patch.object(self.z.hwrunner, "run", return_value=gone):
             self.z.close_workspace("w1")
-        with patch.object(self.z, "run", return_value=subprocess.CompletedProcess([], 1, "", "server_unavailable")):
+        with patch.object(self.z.hwrunner, "run", return_value=subprocess.CompletedProcess([], 1, "", "server_unavailable")):
             with self.assertRaises(SystemExit):
                 self.z.close_workspace("w1")
 
@@ -682,7 +682,7 @@ class HwTests(unittest.TestCase):
         conn = self.session()
         s = conn.execute("SELECT * FROM sessions").fetchone()
         alerts = {1: {"lapse": {"seq": 5, "since": 0}}}
-        with patch.object(self.z, "run") as run:
+        with patch.object(self.z.hwrunner, "run") as run:
             self.assertEqual(self.z.lapse_tick(s, "idle", 5, alerts)[0], "nudge")
             self.assertIn("HW:QUESTION", run.call_args.args[0][-1])
             self.assertIsNone(self.z.lapse_tick(s, "idle", 5, alerts))  # lapse consumed
@@ -1033,7 +1033,7 @@ class HwTests(unittest.TestCase):
         self._conn = conn
         s = conn.execute("SELECT * FROM sessions").fetchone()
         with patch.object(self.z, "read_screen", return_value=screen), patch.object(self.z, "LAPSE_GRACE", 0), \
-                patch.object(self.z, "is_young", return_value=False), patch.object(self.z, "run") as run:
+                patch.object(self.z, "is_young", return_value=False), patch.object(self.z.hwrunner, "run") as run:
             line = self.z.settle_turn(conn, s, screen, alerts, "S1 T1 qa → idle", seq, screen, self.z.turn_text(s))
             tick = self.z.lapse_tick(s, "idle", seq, alerts)
         return line, tick, [c.args[0] for c in run.call_args_list]
@@ -1999,16 +1999,16 @@ class HwTests(unittest.TestCase):
 
     def test_herdr_agents_tell_unreachable_from_none_running(self):
         listing = lambda agents: subprocess.CompletedProcess([], 0, json.dumps({"result": {"agents": agents}}), "")
-        with patch.object(self.z, "run", return_value=listing([{"pane_id": "w1:p1", "agent_status": "idle"}])):
+        with patch.object(self.z.hwrunner, "run", return_value=listing([{"pane_id": "w1:p1", "agent_status": "idle"}])):
             self.assertEqual(self.z.herdr_agents(), {"w1:p1": {"pane_id": "w1:p1", "agent_status": "idle"}})
-        with patch.object(self.z, "run", return_value=listing([])):
+        with patch.object(self.z.hwrunner, "run", return_value=listing([])):
             self.assertEqual(self.z.herdr_agents(), {})
         for unreachable in (subprocess.CompletedProcess([], 1, "", "server_unavailable"),
                             subprocess.CompletedProcess([], 0, "not json", ""),
                             subprocess.CompletedProcess([], 0, "{}", ""), FileNotFoundError("herdr")):
             with self.subTest(unreachable=unreachable):
                 effect = {"side_effect": unreachable} if isinstance(unreachable, Exception) else {"return_value": unreachable}
-                with patch.object(self.z, "run", **effect):
+                with patch.object(self.z.hwrunner, "run", **effect):
                     self.assertIsNone(self.z.herdr_agents())
                     self.assertEqual(self.z.live_agents(), {})
 

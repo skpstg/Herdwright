@@ -137,7 +137,8 @@ def session_by_ref(conn, ref):
 
 def live_agents():
     """herdr agents by pane id; {} when herdr is unavailable."""
-    r = run_bounded(["herdr", "agent", "list"], timeout=10)
+    import hwrunner  # here, not at the top: hwrunner imports this module
+    r = hwrunner.list_agents_bounded()
     if not r.ok:
         return {}
     try:

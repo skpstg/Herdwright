@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hwlib  # noqa: E402
+import hwrunner  # noqa: E402
 
 HATS = hwlib.HW_HOME / "templates" / "hats"
 SHARED_SKILLS = hwlib.HW_HOME / "templates" / "skills"
@@ -252,7 +253,7 @@ def process_pane(hint=None):
     pane does or herdr cannot say. Unlike $HERDR_PANE_ID, which any caller can set, this comes from the process tree;
     `hint` (the claimed pane) is only tried first. A script a worker detaches from its pane is in no pane."""
     def herdr(*argv):
-        r = hwlib.run_bounded(["herdr", "pane", *argv], timeout=10)
+        r = hwrunner.pane_bounded(*argv)
         try:
             return json.loads(r.stdout)["result"] if r.ok else {}
         except (ValueError, KeyError, TypeError):
@@ -291,7 +292,7 @@ def caller_session(conn, env=None, pane=None):
 
 def herdr_session(pane):
     """The agent session herdr itself records for `pane`, or None (no herdr, unknown pane, no session)."""
-    r = hwlib.run_bounded(["herdr", "pane", "get", pane], timeout=10)
+    r = hwrunner.pane_bounded("get", pane)
     try:
         return (json.loads(r.stdout)["result"]["pane"].get("agent_session") or {}).get("value") if r.ok else None
     except (ValueError, KeyError, TypeError, AttributeError):
