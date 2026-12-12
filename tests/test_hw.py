@@ -332,6 +332,43 @@ class HwTests(unittest.TestCase):
             self.z.cmd_watch(["--once"])
             self.assertIn("qa", self.output.getvalue())
 
+    def watch_a_turn_ending_mid_look(self, seq, seen):
+        """One `watch --once` run, its earlier looks recorded in `seen` (the saved state), while S1 is idle at `seq`.
+        The worker's whole turn (status line, block, idle again two changes later) lands while the first look reads its
+        screen, after that look took its state. Returns what the watcher printed."""
+        self.session()
+        self.z.STATUS_DIR.mkdir(parents=True, exist_ok=True)
+        self.z.WATCH_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        self.z.WATCH_STATE_PATH.write_text(json.dumps(seen))
+        agent = {"agent_status": "idle", "state_change_seq": seq}
+        block = "HW:QUESTION\n1. Red or blue?"
+
+        def screen(*_):
+            if agent["state_change_seq"] == seq:  # the turn happens once, during the first screen read
+                (self.z.STATUS_DIR / "S1.log").write_text("needs-decision: Red or blue?\n")
+                agent["state_change_seq"] = seq + 2
+            return block
+
+        with patch.object(self.z, "require_lock"), patch.object(self.z, "holds_lock", return_value=True), \
+                patch.object(self.z, "live_agents", side_effect=lambda: {"qa:p1": dict(agent)}), \
+                patch.object(self.z, "read_screen", side_effect=screen):
+            self.z.cmd_watch(["--once", "0.01"])
+        return self.output.getvalue()
+
+    def test_a_first_turn_ending_mid_look_is_reported_from_the_status_file(self):
+        """T364: a look saw a just-started worker idle before its first prompt, and its whole first turn ran before the
+        look read its screen: the question was recorded from the screen under the stale "→ idle"."""
+        out = self.watch_a_turn_ending_mid_look(0, {})
+        self.assertIn("S1 T1 qa · status file: HW:QUESTION\nHW:QUESTION\nQ1: Red or blue?", out)
+        self.assertNotIn("→ idle", out)
+        self.assertEqual(out.count("Red or blue?"), 1)
+
+    def test_a_later_turn_ending_mid_look_is_reported_from_the_status_file(self):
+        out = self.watch_a_turn_ending_mid_look(10, {"1": {"state": "working", "sequence": 9}})
+        self.assertIn("S1 T1 qa · status file: HW:QUESTION\nHW:QUESTION\nQ1: Red or blue?", out)
+        self.assertNotIn("→ idle", out)
+        self.assertEqual(out.count("Red or blue?"), 1)
+
     def test_watch_exits_when_lock_is_lost(self):
         with patch.object(self.z, "require_lock"), patch.object(self.z, "holds_lock", return_value=False), \
                 patch.object(self.z, "read_lock", return_value=None):
@@ -630,7 +667,7 @@ class HwTests(unittest.TestCase):
         self._conn = conn
         s = conn.execute("SELECT * FROM sessions").fetchone()
         with patch.object(self.z, "read_screen", return_value=screen):
-            return self.z.settle_turn(conn, s, screen, alerts, "S1 T1 qa → idle", 5), s
+            return self.z.settle_turn(conn, s, screen, alerts, "S1 T1 qa → idle", 5, screen), s
 
     def test_settle_turn_surfaces_a_new_block_once_then_treats_it_as_a_lapse(self):
         alerts = {}
@@ -961,16 +998,13 @@ class HwTests(unittest.TestCase):
             stalled = self.z.health_events(conn, s, None, "working", {})
             self.assertEqual(len(stalled), 1)
             self.assertIn("STALL: no plan file yet for ", stalled[0])
-            with patch.object(self.z, "read_screen", return_value="HW:WAITING\nthe full test suite"):
-                self.assertIsNone(self.z.settle_turn(conn, s, "", alerts, "S1 T1 qa → idle", 4))
+            self.assertIsNone(self.z.settle_turn(conn, s, "", alerts, "S1 T1 qa → idle", 4, "HW:WAITING\nthe full test suite"))
             again = "HW:WAITING\nthe full test suite\n\n⏺ Run 1 passed.\n\nHW:WAITING\nthe full test suite"
-            with patch.object(self.z, "read_screen", return_value=again):  # run 2, waited on in the same words
-                self.assertIsNone(self.z.settle_turn(conn, s, "", alerts, "S1 T1 qa → idle", 5))
+            self.assertIsNone(self.z.settle_turn(conn, s, "", alerts, "S1 T1 qa → idle", 5, again))  # run 2, same words
             self.assertNotIn("lapse", alerts[s["id"]])
             self.assertEqual(self.z.health_events(conn, s, None, "idle", alerts), [])
             self.assertEqual(self.z.health_events(conn, s, None, "idle", alerts), [])
-            with patch.object(self.z, "read_screen", return_value="HW:QUESTION\n1. Which greeting?"):
-                self.z.settle_turn(conn, s, "", alerts, "S1 T1 qa → idle", 6)
+            self.z.settle_turn(conn, s, "", alerts, "S1 T1 qa → idle", 6, "HW:QUESTION\n1. Which greeting?")
             self.assertNotIn("waiting", alerts[s["id"]])  # a later block ends the wait
 
     def test_a_turn_after_a_wait_that_ends_with_no_block_is_a_lapse(self):
@@ -999,7 +1033,7 @@ class HwTests(unittest.TestCase):
         s = conn.execute("SELECT * FROM sessions").fetchone()
         with patch.object(self.z, "read_screen", return_value=screen), patch.object(self.z, "LAPSE_GRACE", 0), \
                 patch.object(self.z, "is_young", return_value=False), patch.object(self.z, "run") as run:
-            line = self.z.settle_turn(conn, s, screen, alerts, "S1 T1 qa → idle", seq)
+            line = self.z.settle_turn(conn, s, screen, alerts, "S1 T1 qa → idle", seq, screen)
             tick = self.z.lapse_tick(s, "idle", seq, alerts)
         return line, tick, [c.args[0] for c in run.call_args_list]
 

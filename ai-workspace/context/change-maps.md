@@ -57,3 +57,18 @@ Lives in: `bin/lib/hwconductor.py: waiting_for_slot, move_to_head, drop_wait, st
 — queues; `cmd_queue` — list, first, drop.
 Find all: `grep -rn "waiting_for_slot\|move_to_head\|drop_wait\|cmd_queue" bin`
 Checked by: `tests/test_hw_conductor.py: FreedSlotTests`, `tests/test_hw.py: QueueCommandTests`
+
+## A worker's turn end, as the watcher reports it
+Rule: each look reads a session's status file first, then judges its herdr state; a status-file report wins and the
+screen only adds what the file lacks (`block_known`). Every agent's state is taken once at the top of a look
+(`live_agents`) and its screen is read later, so before judging an idle/done turn from the screen the look takes
+the state again: if `state_change_seq` moved during the screen reads, it judges nothing and leaves the change to the
+next look (T364). `cmd_spawn` commits the session row as `running` before it hands over the brief, so a look can
+see a worker idle before its first prompt; that raises nothing (`is_young`).
+Lives in: `bin/hw: cmd_watch` — the look; `new_status_lines, status_blocks` — the status file; `settle_turn,
+parse_block, block_known, record_block` — the screen at a turn's end; `lapse_tick, is_young` — no block;
+`cmd_spawn` — the row, then the brief.
+Find all: `grep -n "def cmd_watch\|def settle_turn\|def new_status_lines\|def lapse_tick\|INSERT INTO sessions" bin/hw`
+Checked by: `tests/test_hw.py: HwTests.test_watch_reports_fast_turns_once_and_records_first_idle,
+test_a_first_turn_ending_mid_look_is_reported_from_the_status_file, test_a_later_turn_ending_mid_look_is_reported_from_the_status_file`,
+`tests/test_e2e_wake.py`
