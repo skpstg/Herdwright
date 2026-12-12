@@ -1629,8 +1629,23 @@ def cmd_brief(args):
             print(f"  line {n}: {FILL.search(line).group(0)}")
 
 
-SPAWN_SHELL_SECONDS = 1.5  # what spawn gives a new pane's shell to reach its prompt before a CLI is started in it
+PANE_SHELL_SECONDS = 30  # how long spawn waits for a new pane's shell to finish its startup files (measured 2.0-3.4 s)
+PANE_SHELL_RETRY_SECONDS = 0.5
+SPAWN_SHELL_SECONDS = 1.5  # what spawn gives a new pane's shell before OpenCode's `pane run`, which is not retried
 SPAWN_KEYS = {"repo", "base", "branch", "brief", "name", "model", "effort", "kind", "from", "hat", "runtime"}
+
+
+def start_in_free_shell(command):
+    """Run `herdr agent start` (`command`) once the new pane's shell is free for it: herdr answers `agent_pane_busy`, and
+    types nothing, while the shell still runs its startup files, so only that answer is tried again, until
+    PANE_SHELL_SECONDS. Any other answer is returned at once. Returns the last run."""
+    deadline = time.monotonic() + PANE_SHELL_SECONDS
+    while True:
+        r = run(command, check=False)
+        if "agent_pane_busy" not in r.stderr or time.monotonic() >= deadline:
+            return r
+        time.sleep(PANE_SHELL_RETRY_SECONDS)
+
 
 def cmd_spawn(args):
     """spawn <task-id> repo=<repo> base=<branch> branch=<branch> brief=<path> [name=<agent>]
@@ -1749,13 +1764,20 @@ def cmd_spawn(args):
     ws = herdr_json(["workspace", "create", "--cwd", str(worktree), "--label", label, "--no-focus",
                      *[a for e in env for a in ("--env", e)]])["result"]
     ws_id, pane_id = ws["workspace"]["workspace_id"], ws["root_pane"]["pane_id"]
-    time.sleep(SPAWN_SHELL_SECONDS)
     runtime_session = None
     if runtime == "opencode":
+        time.sleep(SPAWN_SHELL_SECONDS)
         runtime_session, failure = start_opencode(agent, pane_id, worktree, kit, model, effort)
     else:
-        r = run(["herdr", "agent", "start", agent, "--kind", "claude", "--pane", pane_id, "--timeout", "60000",
-                 "--", *claude_launch(agent, model, effort, kit)], check=False)
+        r = start_in_free_shell(["herdr", "agent", "start", agent, "--kind", "claude", "--pane", pane_id, "--timeout", "60000",
+                                 "--", *claude_launch(agent, model, effort, kit)])
+        if "agent_pane_busy" in r.stderr:  # nothing ran in the pane: no session to keep, nothing to inspect (T367 plan, Decision 3)
+            run(["herdr", "workspace", "close", ws_id], check=False)
+            failure = f"FAILED to start: the shell of pane {pane_id} never became available in {PANE_SHELL_SECONDS} s"
+            log_event(conn, tid, "spawn", f"{agent} on {kv['repo']} {kv['branch']} ({worktree}); {failure}")
+            touch_task(conn, tid)
+            conn.commit()
+            die(f"{failure}; its workspace {ws_id} is closed, no session is recorded, the worktree is kept. Spawn again")
         dialogs, ready = [], False
         if r.returncode == 0 or "agent_not_ready" in r.stderr:
             dialogs, ready = answer_start_dialogs(agent, started=r.returncode == 0)
