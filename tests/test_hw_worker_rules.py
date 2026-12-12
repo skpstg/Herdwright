@@ -7,6 +7,7 @@ from unittest.mock import patch
 import _load
 import hwemployee as emp
 import hwlib
+from test_hw import throwaway_checkout
 from test_hw_aidlc import install
 from test_hw_assign import HOME, AssignCase
 
@@ -127,6 +128,41 @@ class ProfileScopeTests(KitCase):
         self.assertIn("## Never\n- push to main", review)
         self.assertNotIn("story/<ticket>", review)
         self.assertNotIn("<!-- hats:", build + review)
+
+
+FIRST_RUN_RULES = HOME / "templates" / "first-run-rules.md"
+
+
+class FirstRunRulesTests(KitCase):
+    """The rules a profile made by `bin/hw first-run` hands workers: follow the repo itself (Q1038), push the task's
+    own branch and open a PR only when told (the user, at plan approval)."""
+
+    def test_a_first_run_profile_gives_workers_the_follow_the_repo_rules(self):
+        (self.profile / "profile.md").unlink()
+        checkout = throwaway_checkout(self.root)
+        with patch.object(self.z, "HW_HOME", checkout), patch.object(self.z, "PROFILE_TEMPLATE", checkout / "profile.template"):
+            self.z.cmd_first_run(["sam"])
+        text = self.kit_text("build")
+        profile_part = " ".join(text[text.index("# Rules for workers"):].split())
+        self.assertNotRegex(profile_part, r"<[^>]*>")  # no template placeholder or guidance comment
+        for rule in ("the way the repo's recent branches are named", "`git branch -a --sort=-committerdate`",
+                     "the way the repo's recent ones are written (`git log -10`", "Commit only on your own task branch.",
+                     "Push your own task branch to the remote without being told; never push any other branch.",
+                     "Open a PR only when the user says so for this task.",
+                     "This covers task branches in the user's project repos only: never push a branch of Herdwright's own "
+                     "checkout, such as its profile branch, which may hold details the user keeps local.",
+                     "If the repo has no remote, say so in your HW:DONE; that is not a failure.",
+                     "no branch besides its base, or fewer than three commits", "`feat/add-maintainer-line`",
+                     "one short line in the imperative mood", "Say in your HW:DONE which convention you followed and why."):
+            self.assertIn(rule, profile_part)
+
+    def test_the_first_run_rules_are_generic(self):
+        text = FIRST_RUN_RULES.read_text()
+        self.assertEqual(set(re.findall(r"\{\{[^}]*\}\}", text)) - {"{{HW_HOME}}", "{{PROFILE}}"}, set())
+        deny_list = HOME / "profile" / "config" / "public-deny-list.txt"  # the user's terms, on a profile branch only
+        if deny_list.exists():
+            import hwpublic
+            self.assertEqual(hwpublic.text_hits("first-run-rules.md", text, hwpublic.parse_deny_list(deny_list.read_text())), [])
 
 
 class ReachTests(KitCase):

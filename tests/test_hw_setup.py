@@ -62,7 +62,9 @@ class SetupCase(unittest.TestCase):
         self.assertNotIn("MISSING", r.stdout)
         self.assertIn("git guard hooks installed (core.hooksPath=hooks)", r.stdout)
         self.assertEqual(self.hooks_path(), "hooks")
-        self.assertIn("no profile yet", r.stdout)
+        self.assertIn("note     no profile yet: start Herdwright here (inside herdr): it asks you for a name, makes your profile "
+                      "and asks for a first task. 'claude' on Claude Code,", r.stdout)
+        self.assertNotIn("onboard", r.stdout)
 
     def test_each_missing_tool_is_named_and_fails_the_run(self):
         for tool in REQUIRED:

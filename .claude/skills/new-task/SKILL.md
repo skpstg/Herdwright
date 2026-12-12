@@ -10,9 +10,14 @@ description: Intake a new piece of work from the user, record it, write a brief 
    - Ticket ID, if the user works with tickets (`profile.md` says which tracker). If none exists, ask
      whether to work without one or to create one (creating = outward, needs approval of the exact text).
    - Anything the user's branch format needs (e.g. a worktype taken from the ticket type — see
-     `profile/rules.md`); ask if it doesn't map obviously.
+     `profile/rules.md`); ask if it doesn't map obviously. When `profile/rules.md` gives no branch format of the
+     user's own, name the branch the way the repo's recent branches are named
+     (`git -C <path> branch -a --sort=-committerdate`, the ten most recent); with nothing to copy, the fallback in
+     `profile/rules.md`.
    - Repo(s) involved and, per repo, the base branch. Defaults from `profile/config/projects.json` and
-     `profile/knowledge/` are *suggestions*: state them and get a yes. Follow any base-branch rules in
+     `profile/knowledge/` are *suggestions*: state them and get a yes. A repo not in `profile/config/projects.json`:
+     ask the user for its path and base branch only, then `bin/hw repo add <name> path=<path> base=<branch>` and tell
+     them what it printed (the first repo also sets where worktrees go). Follow any base-branch rules in
      `profile/lessons.md` (e.g. release branches that change — check recent PRs and confirm).
    - Goal and acceptance criteria (read the ticket yourself to avoid asking what's already written;
      ask only about real gaps).
@@ -44,6 +49,8 @@ description: Intake a new piece of work from the user, record it, write a brief 
    goal, decisions (verbatim), open points, acceptance criteria, from confirmed facts only. List open
    points explicitly so the worker asks rather than guesses. `spawn` refuses a brief with any
    `<FILL …>` left.
+   When `setup_pending` is set in `profile/config/settings.json`, check the one account the task needs before the
+   spawn (e.g. `gh auth status` before a task that raises a PR) as onboarding step 4 does, and record it in `profile.md`.
 4. Before the first spawn of a session, read `failure-modes.md` and `playbook.md` (not loaded at start: they apply
    here). `bin/hw spawn <T> repo=<repo> base=<base> branch=<branch per profile/rules.md> brief=profile/briefs/T<id>-<repo>.md hat=plan`
    (branch description: short kebab-case; confirm with the user if it isn't obvious). It picks the

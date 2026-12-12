@@ -27,7 +27,8 @@ in [herdr](https://herdr.dev), each in its own git worktree with a written brief
 2. Clone Herdwright and run setup: `git clone https://github.com/SumitKPandit/Herdwright.git ~/herdwright && cd ~/herdwright && bin/hw-setup`
    <!-- steps -->
 3. Start herdr, `cd ~/herdwright`, then the coordinator: `claude` on Claude Code, or `bin/hw coordinator` on OpenCode.
-   Say hello, answer its first questions, and ask for a small change in one of your repositories.
+   Say hello, give it a name (no interview), and ask for a small change in one of your repositories: it asks
+   only what that task needs.
    <!-- steps -->
 
 ## Watch it

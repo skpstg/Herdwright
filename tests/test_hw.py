@@ -4,6 +4,7 @@ import json
 import re
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -2104,6 +2105,184 @@ class QueueCommandTests(unittest.TestCase):
         self.assertEqual(self.order(conn), [(20, "qa")])
         self.queue("list", lock=False)
         self.assertIn("T20", self.output.getvalue())
+
+
+GIT_ID = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def throwaway_checkout(root):
+    """A git repo on `main`, pushed to a bare origin, holding the core files `first-run` reads (profile.template/,
+    templates/): it stands in for Herdwright's checkout, so no test switches the branch of the real one."""
+    checkout, origin = root / "checkout", root / "origin.git"
+    for name in ("profile.template", "templates"):
+        shutil.copytree(HOME / name, checkout / name)
+    env = os.environ | GIT_ID
+    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "Start"], ["init", "-q", "--bare", str(origin)],
+                 ["remote", "add", "origin", str(origin)], ["push", "-q", "origin", "main"]):
+        subprocess.run(["git", "-C", str(checkout), *args], check=True, capture_output=True, env=env)
+    return checkout
+
+
+def load_hw(case, profile, checkout=None):
+    """bin/hw loaded against `profile`, its output captured; with `checkout`, that stands in for Herdwright's home."""
+    z = types.ModuleType("hw")
+    z.__file__ = str(HOME / "bin/hw")
+    with patch.dict(os.environ, {"HW_PROFILE_DIR": str(profile)}):
+        exec(compile((HOME / "bin/hw").read_text(), z.__file__, "exec"), z.__dict__)
+    patches = [patch.object(z.hwlib, "PROFILE_DIR", profile), patch.dict(os.environ, GIT_ID)]
+    if checkout:
+        patches += [patch.object(z, "HW_HOME", checkout), patch.object(z, "PROFILE_TEMPLATE", checkout / "profile.template")]
+    for p in patches:
+        case.enterContext(p)
+    case.output = io.StringIO()
+    case.enterContext(contextlib.redirect_stdout(case.output))
+    case.enterContext(contextlib.redirect_stderr(case.output))
+    return z
+
+
+class FirstRunTests(unittest.TestCase):
+    """`bin/hw first-run <name>`: the profile branch and a minimal profile, made by code, for a user not interviewed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.checkout = throwaway_checkout(self.root)
+        self.profile = self.checkout / "profile"
+        (self.profile / "config").mkdir(parents=True)
+        (self.profile / "config" / "settings.json").write_text(json.dumps({"runtime": "claude"}))  # bin/hw-setup wrote it
+        self.z = load_hw(self, self.profile, self.checkout)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.checkout), *args], capture_output=True, text=True).stdout.strip()
+
+    def refused(self, name, text):
+        before = (self.git("branch", "--show-current"), self.git("for-each-ref"), self.git("status", "--porcelain"),
+                  sorted(p.relative_to(self.checkout) for p in self.checkout.rglob("*") if ".git" not in p.parts))
+        self.output.truncate(0)
+        with self.assertRaises(SystemExit) as e:
+            self.z.cmd_first_run([name] if name is not None else [])
+        self.assertEqual(e.exception.code, 1)
+        self.assertIn(text, self.output.getvalue())
+        self.assertEqual(before, (self.git("branch", "--show-current"), self.git("for-each-ref"), self.git("status", "--porcelain"),
+                                  sorted(p.relative_to(self.checkout) for p in self.checkout.rglob("*") if ".git" not in p.parts)))
+
+    def test_first_run_makes_the_profile_branch_and_a_minimal_profile(self):
+        self.z.cmd_first_run(["sam"])
+        self.assertEqual(self.git("branch", "--show-current"), "profile/sam")
+        self.assertEqual(self.git("rev-parse", "profile/sam~1"), self.git("rev-parse", "main"))  # made from main
+        profile = (self.profile / "profile.md").read_text()
+        self.assertIn("Name: sam", profile)
+        self.assertIn("Profile branch: `profile/sam`, kept local: Herdwright never pushes it.", profile)
+        self.assertNotIn("remote", profile)  # nothing first-run writes suggests pushing the profile branch
+        self.assertEqual(json.loads((self.profile / "config" / "settings.json").read_text())["runtime"], "claude")  # kept
+        for name in ("lessons.md", "rules.md", "knowledge/README.md", "config/claude.json"):
+            self.assertTrue((self.profile / name).exists(), name)
+        self.assertFalse((self.profile / "config" / "projects.json").exists())  # not the template's example repo
+        self.assertIn("Next: run `bin/hw start`, then ask the user for a first task.", self.output.getvalue())
+
+    def test_the_first_run_profile_is_committed_on_its_branch_and_not_pushed(self):
+        self.z.cmd_first_run(["sam"])
+        self.assertEqual(self.git("rev-list", "--count", "main..profile/sam"), "1")
+        files = self.git("diff", "--name-only", "main", "profile/sam").splitlines()
+        self.assertIn("profile/profile.md", files)
+        self.assertEqual([f for f in files if not f.startswith("profile/")], [])
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/profile/*"), "")
+        self.assertEqual(self.git("config", "--get", "branch.profile/sam.remote"), "")
+        self.assertIn("committed there and not pushed", self.output.getvalue())
+
+    def test_a_bad_name_an_existing_branch_or_an_existing_profile_is_refused(self):
+        for name in (None, "", "Sam", "sam smith", "../sam", "-sam", "sam/x", "s" * 40):
+            self.refused(name, "usage: hw first-run <name>")
+        subprocess.run(["git", "-C", str(self.checkout), "branch", "profile/sam"], check=True)
+        self.refused("sam", "branch profile/sam exists already")
+        (self.profile / "profile.md").write_text("# Someone's profile\n")
+        self.refused("ann", f"there is a profile at {self.profile} already")
+
+    def test_a_checkout_with_changes_outside_the_profile_is_refused(self):
+        """`git switch` would carry them onto the profile branch."""
+        (self.checkout / "stray.txt").write_text("not committed\n")
+        self.refused("sam", "stray.txt")
+        self.assertEqual(self.git("branch", "--list", "profile/*"), "")
+
+
+class RepoAddTests(unittest.TestCase):
+    """`bin/hw repo add <name> path= base=` and `bin/hw repo worktrees --set <path>`: a task names a repo, the profile learns it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.profile = self.root / "profile"
+        self.profile.mkdir()
+        (self.profile / "profile.md").write_text("# Throwaway test profile\n")
+        self.z = load_hw(self, self.profile)
+        self.app = self.repo("code/app")
+
+    def repo(self, where, branch="main"):
+        path = self.root / where
+        path.mkdir(parents=True)
+        for args in (["init", "-q", "-b", branch], ["commit", "-q", "--allow-empty", "-m", "Start"]):
+            subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, env=os.environ | GIT_ID)
+        return path
+
+    def projects(self):
+        return json.loads((self.profile / "config" / "projects.json").read_text())
+
+    def run_repo(self, *args):
+        self.output.seek(0)
+        self.output.truncate(0)
+        self.z.cmd_repo(list(args))
+        return self.output.getvalue()
+
+    def refused(self, args, text):
+        path = self.profile / "config" / "projects.json"
+        before = path.read_text() if path.exists() else None
+        with self.assertRaises(SystemExit) as e:
+            self.run_repo(*args)
+        self.assertEqual(e.exception.code, 1)
+        self.assertIn(text, self.output.getvalue())
+        self.assertEqual(path.read_text() if path.exists() else None, before)
+
+    def test_a_repo_is_recorded_with_its_path_and_base(self):
+        (self.profile / "config").mkdir()
+        (self.profile / "config" / "projects.json").write_text(json.dumps(
+            {"worktree_root": "/w", "repos": {"api": {"path": "/a", "dev_base": "dev", "role": "the API"}}}))
+        self.assertIn(f"recorded repo app: {self.app}, base main", self.run_repo("add", "app", f"path={self.app}", "base=main"))
+        self.assertEqual(self.projects(), {"worktree_root": "/w", "repos": {
+            "api": {"path": "/a", "dev_base": "dev", "role": "the API"}, "app": {"path": str(self.app), "dev_base": "main"}}})
+        self.assertEqual(self.z.project("app"), {"path": str(self.app), "dev_base": "main"})
+
+    def test_a_path_that_is_not_a_repo_or_a_missing_base_is_refused(self):
+        plain = self.root / "plain"
+        plain.mkdir()
+        self.refused(["add", "x", f"path={plain}", "base=main"], f"{plain} is not a git repo")
+        self.refused(["add", "x", f"path={self.root / 'nowhere'}", "base=main"], "is not a git repo")
+        self.refused(["add", "app", f"path={self.app}", "base=develop"], f"{self.app} has no branch 'develop'")
+        self.refused(["add", "app", f"path={self.app}"], "usage: hw repo add <name> path=<git repo> base=<branch>")
+
+    def test_a_known_repo_is_not_overwritten(self):
+        self.run_repo("add", "app", f"path={self.app}", "base=main")
+        other = self.repo("code/other")
+        self.refused(["add", "app", f"path={other}", "base=main"], f"repo 'app' is already recorded: {self.app}, base main")
+
+    def test_the_first_repo_puts_worktrees_beside_it_and_names_the_command_to_change_it(self):
+        out = self.run_repo("add", "app", f"path={self.app}", "base=main")
+        self.assertEqual(self.projects()["worktree_root"], str(self.root / "code" / ".worktrees"))
+        self.assertIn(f"worktrees go in {self.root / 'code' / '.worktrees'} (change it: bin/hw repo worktrees --set <path>)", out)
+
+    def test_a_set_worktree_folder_is_kept(self):
+        self.run_repo("add", "app", f"path={self.app}", "base=main")
+        out = self.run_repo("add", "lib", f"path={self.repo('elsewhere/lib')}", "base=main")
+        self.assertEqual(self.projects()["worktree_root"], str(self.root / "code" / ".worktrees"))
+        self.assertNotIn("worktrees go in", out)
+
+    def test_the_worktree_folder_changes_with_one_command(self):
+        self.run_repo("add", "app", f"path={self.app}", "base=main")
+        self.assertIn(f"worktrees go in {self.root / 'wt'}", self.run_repo("worktrees", "--set", str(self.root / "wt")))
+        self.assertEqual(self.projects()["worktree_root"], str(self.root / "wt"))
+        self.assertEqual(self.z.worktree_path("app", "feat/x"), self.root / "wt" / "app" / "x")
 
 
 if __name__ == "__main__":

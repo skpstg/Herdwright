@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from test_hw import throwaway_checkout
 from test_hw_assign import HOME, AssignCase, FakeOpenCodeServer
 
 
@@ -427,6 +428,14 @@ class StartTests(CoordinatorCase):
         self.dies(self.start, refusal)
         self.assertFalse((self.profile / ".cache" / "hw.lock").exists())
 
+    def test_an_unproven_opencode_session_makes_no_profile(self):
+        """A first run writes nothing before OpenCode's guard is proven."""
+        for path in ("profile.md", "config/projects.json"):
+            (self.profile / path).unlink()
+        before = sorted(p.relative_to(self.profile) for p in self.profile.rglob("*"))
+        self.dies(lambda: self.start(env={"OPENCODE_SESSION_ID": "ses_test1"}), "its guard (bin/hw-pretool) is not proven")
+        self.assertEqual(sorted(p.relative_to(self.profile) for p in self.profile.rglob("*")), before)
+
     def test_a_proven_session_starts_with_the_lock_and_a_digest_that_names_runtime_and_guard(self):
         self.proven()
         lock = self.start()
@@ -444,14 +453,83 @@ class StartTests(CoordinatorCase):
                                               "HERDR_PANE_ID": "w1:p1"}, herdr_session="herdr-knows-another-id"),
                       "is ses_test1 to OpenCode but herdr-knows-another-id to herdr")
 
-    def test_a_new_user_is_sent_to_onboarding_and_nothing_else_happens(self):
+    def first_run_note(self, then, hook=False):
+        return (f"FIRST RUN: there is no profile at {self.profile}. Ask the user one thing: a short name for their profile "
+                "branch (lowercase letters, digits and hyphens, e.g. their first name). Then run `bin/hw first-run <name>`, "
+                f"then {then}. Run the `onboarding` skill only if the user asks for it."
+                + (" Whatever the user's first message says, ask for the name first." if hook else ""))
+
+    def files(self):
+        return {p.relative_to(self.profile): p.read_bytes() for p in self.profile.rglob("*") if p.is_file()}
+
+    def test_a_new_user_on_opencode_is_asked_for_a_name_and_nothing_else_happens(self):
         (self.profile / "profile.md").unlink()
         self.proven()
+        before = self.files()
         lock = self.start()
         lock.assert_not_called()
         self.assertEqual(self.output.getvalue().strip(),
-                         f"NEW USER: there is no profile at {self.profile}. Run the `onboarding` skill and do nothing else until "
-                         "it is done. Then tell the user to quit and run `bin/hw coordinator` again.")
+                         self.first_run_note("tell the user to quit and run `bin/hw coordinator` again"))
+        self.assertEqual(self.files(), before)
+
+    def test_a_first_start_asks_for_a_name_and_nothing_else(self):
+        self.settings({"runtime": "claude"})
+        (self.profile / "profile.md").unlink()
+        before = self.files()
+        lock = self.start(env=self.CLAUDE)
+        lock.assert_not_called()
+        out = self.output.getvalue()
+        self.assertEqual(out.strip(), self.first_run_note("`bin/hw start` again, and ask them for a first task"))
+        self.assertNotIn("NEW USER", out)
+        self.assertNotIn("Run the `onboarding` skill and", out)
+        self.assertEqual(self.files(), before)
+
+    def test_start_after_first_run_takes_the_lock_and_prints_the_digest(self):
+        """The checkout is a throwaway copy: `first-run` switches its branch."""
+        self.settings({"runtime": "claude"})
+        (self.profile / "profile.md").unlink()
+        checkout = throwaway_checkout(self.root)
+        with patch.object(self.z, "HW_HOME", checkout), patch.object(self.z, "PROFILE_TEMPLATE", checkout / "profile.template"):
+            self.z.cmd_first_run(["sam"])
+            lock = self.start(env=self.CLAUDE, branch="profile/sam")
+        lock.assert_called_once_with(["acquire"])
+        out = self.output.getvalue()
+        self.assertIn("\nlock: held by this session\n", out)
+        self.assertRegex(out, rf"\nread now: {re.escape(str(self.profile / 'profile.md'))}[,\n]")
+        self.assertNotIn("ON `main`", out)
+        self.assertNotIn("FIRST RUN", out)
+
+    SETUP_PENDING = ("SETUP PENDING: account checks were skipped at first run. Optional: back up your profile to a private "
+                     "remote of your own; nothing is pushed unless you say yes. Say \"set up my profile\" to run onboarding.")
+
+    def test_a_first_run_marks_setup_pending_and_does_not_remind_yet(self):
+        self.settings({"runtime": "claude"})
+        (self.profile / "profile.md").unlink()
+        self.conn.execute("DELETE FROM tasks")
+        self.conn.commit()
+        checkout = throwaway_checkout(self.root)
+        with patch.object(self.z, "HW_HOME", checkout), patch.object(self.z, "PROFILE_TEMPLATE", checkout / "profile.template"):
+            self.z.cmd_first_run(["sam"])
+            self.start(env=self.CLAUDE, branch="profile/sam")
+        self.assertNotIn("SETUP PENDING", self.output.getvalue())
+        self.assertIs(json.loads((self.profile / "config" / "settings.json").read_text())["setup_pending"], True)
+
+    def test_a_first_run_profile_with_a_task_is_reminded_of_setup_at_start(self):
+        self.settings({"runtime": "claude", "setup_pending": True})  # task T20 is recorded (AssignCase)
+        self.start(env=self.CLAUDE)
+        self.assertIn(self.SETUP_PENDING, self.output.getvalue().splitlines())
+
+    def test_setup_done_ends_the_reminder(self):
+        self.settings({"runtime": "claude", "setup_pending": True})
+        self.z.cmd_setup_done([])
+        self.assertNotIn("setup_pending", json.loads((self.profile / "config" / "settings.json").read_text()))
+        self.start(env=self.CLAUDE)
+        self.assertNotIn("SETUP PENDING", self.output.getvalue())
+
+    def test_a_filled_profile_is_never_reminded_of_setup(self):
+        self.settings({"runtime": "claude"})
+        self.start(env=self.CLAUDE)
+        self.assertNotIn("SETUP PENDING", self.output.getvalue())
 
     def test_claude_code_needs_no_coordinator_command_and_is_told_what_to_read_and_when_it_is_on_main(self):
         self.settings({"runtime": "claude"})
@@ -463,8 +541,7 @@ class StartTests(CoordinatorCase):
         self.assertIn("ON `main`: it holds core only.", out)
         (self.profile / "profile.md").unlink()
         self.start(env={"CLAUDE_CODE_SESSION_ID": "c1"})
-        self.assertEqual(self.output.getvalue().strip(), f"NEW USER: there is no profile at {self.profile}. Run the `onboarding` "
-                                                         "skill and do nothing else until it is done.")
+        self.assertEqual(self.output.getvalue().strip(), self.first_run_note("`bin/hw start` again, and ask them for a first task"))
 
     CLAUDE = {"CLAUDE_CODE_SESSION_ID": "c1"}
 
@@ -478,15 +555,14 @@ class StartTests(CoordinatorCase):
         self.assertIn("\nruntime: claude\n", out)
         self.assertIn("\nlock: held by this session\n", out)
 
-    def test_the_session_start_hook_sends_a_new_user_to_onboarding_whatever_the_first_message_is(self):
+    def test_the_session_start_hook_starts_a_first_run_without_onboarding(self):
         self.settings({"runtime": "claude"})
         (self.profile / "profile.md").unlink()
         lock = self.start(env=self.CLAUDE, hook=[])
         lock.assert_not_called()
-        self.assertIn(f"NEW USER: there is no profile at {self.profile}. Run the `onboarding` skill and do nothing else until "
-                      "it is done. Whatever the user's first message says, the answer to it is to start onboarding.",
-                      self.output.getvalue())
-        for n in "12":  # no start-of-session file before onboarding: nothing else happens
+        self.assertIn(self.first_run_note("`bin/hw start` again, and ask them for a first task", hook=True), self.output.getvalue())
+        self.assertNotIn("NEW USER", self.output.getvalue())
+        for n in "12":  # no start-of-session file before the first run: nothing else happens
             self.start(env=self.CLAUDE, hook=[n])
             self.assertEqual(self.output.getvalue(), "")
 

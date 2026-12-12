@@ -54,7 +54,7 @@ if [ -f "$profile/profile.md" ]; then
   # What the user calls the assistant: asked once, in a terminal, and kept in the profile's settings.
   echo "name     $(HW_PROFILE_DIR="$profile" bin/hw name --ask) (change it: bin/hw name --set <name>)"
 else
-  echo "note     no profile yet: start Herdwright here (inside herdr) and it will onboard you: 'claude' on Claude Code,"
+  echo "note     no profile yet: start Herdwright here (inside herdr): it asks you for a name, makes your profile and asks for a first task. 'claude' on Claude Code,"
   echo "         'bin/hw coordinator' on OpenCode"
 fi
 exit $missing

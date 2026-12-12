@@ -287,6 +287,36 @@ class ToolInsideItselfTests(AssignCase):
         self.assertIsNone(pretool.decide({"tool_name": "Bash", "tool_input": {"command": commands[0]}, "cwd": str(HOME),
                                           "session_id": "me"}, holder="me", protected=[]))  # the coordinator may run it
 
+    def flat(self, path):
+        return " ".join((HOME / path).read_text().split())
+
+    def test_new_task_names_a_branch_after_the_repos_own_when_no_format_is_set(self):
+        text = self.flat(".claude/skills/new-task/SKILL.md")
+        for part in ("When `profile/rules.md` gives no branch format of the user's own, name the branch the way the repo's "
+                     "recent branches are named", "`git -C <path> branch -a --sort=-committerdate`",
+                     "with nothing to copy, the fallback in `profile/rules.md`"):
+            self.assertIn(part, text)
+
+    def test_new_task_records_an_unknown_repo_with_repo_add(self):
+        text = self.flat(".claude/skills/new-task/SKILL.md")
+        self.assertIn("A repo not in `profile/config/projects.json`: ask the user for its path and base branch only, then "
+                      "`bin/hw repo add <name> path=<path> base=<branch>`", text)
+
+    def test_onboarding_ends_setup_pending_and_new_task_checks_a_needed_account(self):
+        onboarding = self.flat(".claude/skills/onboarding/SKILL.md")
+        self.assertIn("`bin/hw setup-done`", onboarding[onboarding.index("6. **Wrap up.**"):])
+        self.assertIn("When `setup_pending` is set in `profile/config/settings.json`, check the one account the task needs "
+                      "before the spawn (e.g. `gh auth status` before a task that raises a PR) as onboarding step 4 does, "
+                      "and record it in `profile.md`", self.flat(".claude/skills/new-task/SKILL.md"))
+
+    def test_onboarding_runs_on_request_not_on_a_missing_profile(self):
+        description = (HOME / ".claude" / "skills" / "onboarding" / "SKILL.md").read_text().split("\n---", 1)[0]
+        self.assertNotIn("profile.md doesn't exist", description)
+        self.assertIn("Use when the user asks to set up their profile", description)
+        manual = self.flat("manual.md")
+        self.assertNotIn("when the user is new (run the `onboarding` skill", manual)
+        self.assertIn("It flags a first run (ask a name, then `bin/hw first-run <name>`; `onboarding` only on request)", manual)
+
     def test_the_manual_gives_one_command_per_ordered_routine(self):
         manual = MANUAL.read_text()
         start = manual[manual.index("**At the start of every session**"):manual.index("## One active Herdwright per profile")]

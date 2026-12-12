@@ -211,6 +211,70 @@ def require_profile():
             "or set HW_PROFILE_DIR.")
 
 
+PROFILE_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+FIRST_RUN_PROFILE = """# {name} — profile
+
+Made by `bin/hw first-run` on {date}, without the onboarding interview: it grows from the user's answers (the `learn`
+skill). The `onboarding` skill fills it in full when the user asks to set up their profile.
+
+## Who
+- Name: {name}.
+
+## Herdwright housekeeping
+- Profile branch: `profile/{name}`, kept local: Herdwright never pushes it.
+"""
+
+
+def first_run_note(record, from_hook):
+    """What `start` says when there is no profile: ask one thing, a name, and let `first-run` make the profile."""
+    then = ("tell the user to quit and run `bin/hw coordinator` again" if record
+            else "`bin/hw start` again, and ask them for a first task")
+    return (f"FIRST RUN: there is no profile at {PROFILE_DIR}. Ask the user one thing: a short name for their profile branch "
+            f"(lowercase letters, digits and hyphens, e.g. their first name). Then run `bin/hw first-run <name>`, then {then}. "
+            "Run the `onboarding` skill only if the user asks for it."
+            + (" Whatever the user's first message says, ask for the name first." if from_hook else ""))
+
+
+def cmd_first_run(args):
+    """first-run <name> — a new user's profile without the interview: branch profile/<name> made from `main` in
+    Herdwright's checkout, the template's files copied to the profile (none it already holds, nor the template's example
+    projects.json), a profile.md naming the user and the follow-the-repo rules.md; committed on that branch, not pushed."""
+    if len(args) != 1 or len(args[0]) > 30 or not PROFILE_NAME.fullmatch(args[0]):
+        die("usage: hw first-run <name>: a short name of lowercase letters, digits and hyphens, e.g. sam")
+    name, branch = args[0], f"profile/{args[0]}"
+    if (PROFILE_DIR / "profile.md").exists():
+        die(f"there is a profile at {PROFILE_DIR} already: first-run is for a new user only (extend it with onboarding)")
+    if hwlib.git(HW_HOME, "rev-parse", "--verify", "-q", f"refs/heads/{branch}").returncode == 0:
+        die(f"branch {branch} exists already in {HW_HOME}: pick another name")
+    inside = PROFILE_DIR.is_relative_to(HW_HOME.resolve())
+    outside_profile = [".", f":(exclude){PROFILE_DIR.relative_to(HW_HOME.resolve())}"] if inside else ["."]
+    if changes := hwlib.git(HW_HOME, "status", "--porcelain", "--", *outside_profile).stdout.rstrip():
+        die(f"{HW_HOME} has changes outside the profile, which the switch to {branch} would carry along; commit or set "
+            f"them aside first:\n{changes}")
+    rules = (HW_HOME / "templates" / "first-run-rules.md").read_text()
+    for switch in (["switch", "-q", "main"], ["switch", "-q", "-c", branch]):
+        if (r := hwlib.git(HW_HOME, *switch)).returncode:
+            die(f"git {' '.join(switch)} failed in {HW_HOME}: {r.stderr.strip()}")
+    for source in PROFILE_TEMPLATE.rglob("*"):
+        relative = source.relative_to(PROFILE_TEMPLATE)
+        target = PROFILE_DIR / relative
+        if source.is_file() and not target.exists() and relative != Path("config/projects.json"):  # example repo: `repo add`
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    (PROFILE_DIR / "profile.md").write_text(FIRST_RUN_PROFILE.format(name=name, date=now()[:10]))
+    (PROFILE_DIR / "rules.md").write_text(rules)
+    (PROFILE_DIR / "lessons.md").write_text((PROFILE_DIR / "lessons.md").read_text().replace("<name>", name))
+    store_config(PROFILE_DIR / "config" / "settings.json", {"setup_pending": True})  # account checks, backup: onboarding
+    kept = "outside this checkout, so not committed"
+    if inside:
+        hwlib.git(HW_HOME, "add", "--", str(PROFILE_DIR))
+        r = hwlib.git(HW_HOME, "commit", "-q", "-m", f"Start the profile of {name}")
+        kept = "committed there and not pushed" if r.returncode == 0 else f"NOT COMMITTED ({r.stderr.strip()}): commit it by hand"
+    nxt = ("tell the user to quit and run `bin/hw coordinator` again" if install_runtime() == "opencode"
+           else "run `bin/hw start`")
+    print(f"profile made at {PROFILE_DIR} on branch {branch}, {kept}.\nNext: {nxt}, then ask the user for a first task.")
+
+
 # Before it was renamed, Herdwright was called Zed and named its files after that. A profile from then still carries
 # those names; `start` and `coordinator` rename each one once (old name, new name).
 OLD_LOCK_PATH = PROFILE_DIR / ".cache" / "zed.lock"
@@ -691,6 +755,46 @@ def project(repo):
 
 def expand(path):
     return Path(os.path.expandvars(os.path.expanduser(path)))
+
+
+SETUP_PENDING = ("SETUP PENDING: account checks were skipped at first run. Optional: back up your profile to a private "
+                 "remote of your own; nothing is pushed unless you say yes. Say \"set up my profile\" to run onboarding.")
+
+
+def cmd_setup_done(args):
+    """setup-done — onboarding's last step: the account checks and the backup `first-run` postponed are done, so
+    `start` stops reminding of them."""
+    require_profile()
+    store_config(PROFILE_DIR / "config" / "settings.json", {"setup_pending": None})
+    print("setup done: start no longer reminds of it")
+
+
+def cmd_repo(args):
+    """repo add <name> path=<git repo> base=<branch> — record a repo a task names in config/projects.json; the first
+    one, while no worktree folder is set, puts worktrees in a `.worktrees` folder beside it.
+    repo worktrees --set <path> — where every repo's worktrees go."""
+    require_profile()
+    known = read_json(PROJECTS_PATH, {}) or {}
+    if args[:2] == ["worktrees", "--set"] and len(args) == 3:
+        root = str(expand(args[2]).resolve())
+        store_config(PROJECTS_PATH, {"worktree_root": root})
+        return print(f"worktrees go in {root}")
+    if args[:1] != ["add"] or len(args) < 2 or set(kv := parse_kv(args[2:])) != {"path", "base"}:
+        die("usage: hw repo add <name> path=<git repo> base=<branch>, or hw repo worktrees --set <path>")
+    name, path, base = args[1], expand(kv["path"]).resolve(), kv["base"]
+    if entry := known.get("repos", {}).get(name):
+        die(f"repo '{name}' is already recorded: {entry['path']}, base {entry.get('dev_base')}")
+    if hwlib.git(path, "rev-parse", "--is-inside-work-tree").returncode:
+        die(f"{path} is not a git repo")
+    if not any(hwlib.git(path, "rev-parse", "--verify", "-q", ref).returncode == 0
+               for ref in (f"refs/heads/{base}", f"refs/remotes/origin/{base}")):
+        die(f"{path} has no branch '{base}'")
+    values = {"repos": known.get("repos", {}) | {name: {"path": str(path), "dev_base": base}}}
+    if not known.get("worktree_root"):
+        values["worktree_root"] = str(path.parent / ".worktrees")
+    store_config(PROJECTS_PATH, values)
+    print(f"recorded repo {name}: {path}, base {base}" + (f"\nworktrees go in {values['worktree_root']} (change it: "
+                                                         "bin/hw repo worktrees --set <path>)" if "worktree_root" in values else ""))
 
 
 def parse_kv(args):
@@ -4142,10 +4246,7 @@ def cmd_start(args, from_hook=False):
         die(f"this session is {record['session']} to OpenCode but {me()['agent_session']} to herdr: the guard would not "
             "recognise the lock holder, so Herdwright does not act from it.")
     if not (PROFILE_DIR / "profile.md").exists():
-        print(old_profile_variable_note() or "\n".join(old_variables_note() + [
-            f"NEW USER: there is no profile at {PROFILE_DIR}. Run the `onboarding` skill and do nothing else until it is done."
-            + (" Then tell the user to quit and run `bin/hw coordinator` again." if record else "")
-            + (" Whatever the user's first message says, the answer to it is to start onboarding." if from_hook else "")]))
+        print(old_profile_variable_note() or "\n".join(old_variables_note() + [first_run_note(record, from_hook)]))
         return
     if holder := old_coordinator():
         print(old_coordinator_note(holder))
@@ -4164,6 +4265,8 @@ def cmd_start(args, from_hook=False):
             if e.code not in (1, 2):
                 raise
     conn = db()
+    if hwlib.settings().get("setup_pending") and conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone():
+        notes.append(SETUP_PENDING)  # from the first task on, until onboarding runs `setup-done`
     lock = read_lock()
     out = [f"assistant name: {hwlib.assistant_name()}",
            f"Herdwright home {HW_HOME} · profile {PROFILE_DIR}",
@@ -4280,6 +4383,13 @@ def cmd_help(args):
   status [--full | --brief]          one line per open task and the open questions' first lines; --full: every
                                      session, plan and event (as STATUS.md, which the lock holder regenerates);
                                      --brief: only what needs attention
+  repo add <name> path=<git repo> base=<branch>
+                                     record a repo a task names (config/projects.json); the first one puts
+                                     worktrees in .worktrees beside it, unless a folder is set
+  repo worktrees --set <path>        where every repo's worktrees go
+  setup-done                         onboarding's last step: ends the SETUP PENDING reminder `first-run` began
+  first-run <name>                   a new user's profile without the interview: branch profile/<name> from main,
+                                     a minimal profile on it, committed and not pushed (`start` says when)
   start [--take-over]                (session start: claim the lock, print one bounded digest; under OpenCode only
                                      in a session opened by `coordinator`)
   coordinator                        OpenCode only: open Herdwright's own session with its config, guard plugin and a canary
@@ -4308,7 +4418,7 @@ Session states: """ + ", ".join(SESSION_STATES))
 
 COMMANDS = {"task": cmd_task, "log": cmd_log, "q": cmd_q, "spawn": cmd_spawn, "session": cmd_session, "queue": cmd_queue,
             "prompt": cmd_prompt, "relay": cmd_relay, "relay-post": cmd_relay_post, "plan": cmd_plan, "gate": cmd_gate, "merge": cmd_merge, "close": cmd_close, "adopt": cmd_adopt, "watch": cmd_watch, "status": cmd_status,
-            "brief": cmd_brief, "landed": cmd_landed, "doctor": cmd_doctor, "tidy": cmd_tidy, "ack": cmd_ack, "hook": cmd_hook, "paths": cmd_paths, "start": cmd_start, "coordinator": cmd_coordinator, "runtime": cmd_runtime, "configure": cmd_configure, "name": cmd_name, "lock": cmd_lock, "help": cmd_help}
+            "brief": cmd_brief, "landed": cmd_landed, "doctor": cmd_doctor, "tidy": cmd_tidy, "ack": cmd_ack, "hook": cmd_hook, "paths": cmd_paths, "start": cmd_start, "first-run": cmd_first_run, "repo": cmd_repo, "setup-done": cmd_setup_done, "coordinator": cmd_coordinator, "runtime": cmd_runtime, "configure": cmd_configure, "name": cmd_name, "lock": cmd_lock, "help": cmd_help}
 
 def main(argv):
     if not argv or argv[0] not in COMMANDS:

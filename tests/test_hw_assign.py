@@ -127,6 +127,14 @@ class CapturedOutputTests(AssignCase):
 
 
 class SpawnTests(AssignCase):
+    def test_spawn_on_an_unknown_repo_is_refused_naming_the_known_ones(self):
+        self.output.truncate(0)
+        with self.assertRaises(SystemExit) as e:
+            self.z.cmd_spawn(["20", "repo=web", "base=main", f"branch={self.branch}", f"brief={self.brief}", "hat=build"])
+        self.assertEqual(e.exception.code, 1)
+        self.assertIn("unknown repo 'web'. Known: api", self.output.getvalue())
+        self.assertEqual(self.herdr_calls, [])
+
     def test_build_records_the_session_and_writes_its_files(self):
         sid = self.spawn("build")
         s = self.session(sid)

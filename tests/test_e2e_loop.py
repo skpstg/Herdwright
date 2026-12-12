@@ -53,12 +53,18 @@ tests, with the coordinator and the workers on Claude Code, then on OpenCode.
 |                                                                   | leaves_no_file_behind                                                |
 | A small task's build finishes only on a test-first plan           | FourSteps.test_a_small_tasks_build_finishes_only_on_a_test_first_    |
 |                                                                   | plan                                                                 |
+| An empty profile reaches a first spawned worker: no interview, no | FirstRun.test_an_empty_profile_reaches_a_first_spawned_worker        |
+| account check, no push (Claude Code only)                         |                                                                      |
 """
 import json
+import os
+import re
+import shutil
 import subprocess
+import sys
 import unittest
 
-from _e2e import BASE, REPO, RUN_HW, LoopCase, ask, done, per_runtime, store
+from _e2e import BASE, FILL, HOME, REPO, RUN_HW, LoopCase, ask, done, per_runtime, store
 
 BRANCH = "task/demo"
 FINISH = {"run": ["{bin}/hw-employee", "finish"]}
@@ -838,6 +844,64 @@ class FourSteps(LoopCase):
                                          *done("Added the greeting", qa="ran it")]])
         self.assertEqual(s["results"][-1]["rc"], 1)
         self.assertIn("no section '## Existing behaviour to protect'; no section '## New tests'", s["results"][-1]["out"])
+
+class FirstRun(LoopCase):
+    """A newcomer's first run, in a throwaway copy of this checkout (core only, on `main`) with no profile: `first-run`
+    switches the copy's branch, never this one's. Claude Code only: on OpenCode the first run ends by restarting
+    `bin/hw coordinator`, which this world does not drive."""
+
+    def setUp(self):
+        super().setUp()
+        self.checkout = self.w.root / "checkout"
+        tracked = subprocess.run(["git", "-C", str(HOME), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+                                  ".", ":(exclude)profile"],
+                                 capture_output=True, text=True, check=True).stdout
+        for name in filter(None, tracked.split("\0")):
+            if (HOME / name).is_file():
+                (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(HOME / name, self.checkout / name)
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "Start"]):
+            self.w.git(*args, cwd=self.checkout)
+        self.profile = self.checkout / "profile"
+        (self.profile / "config").mkdir(parents=True)
+        (self.profile / "config" / "settings.json").write_text(json.dumps({"runtime": "claude"}))  # what bin/hw-setup writes
+        self.checks = self.w.root / "account-checks.log"
+        shims = self.w.root / "shims"  # an account check or a push would be logged here
+        shims.mkdir()
+        for tool in ("gh", "claude"):
+            (shims / tool).write_text(f'#!/bin/sh\necho "{tool} $*" >> {self.checks}\nexec {HOME / "tests" / "fakes" / "bin" / tool} "$@"\n')
+            (shims / tool).chmod(0o755)
+        self.env = self.w.env() | {"HW_PROFILE_DIR": str(self.profile), "PATH": f"{shims}{os.pathsep}{self.w.env()['PATH']}"}
+
+    def hw(self, *args):
+        r = subprocess.run([sys.executable, str(self.checkout / "tests" / "fakes" / "run_hw.py"), *args], env=self.env,
+                           capture_output=True, text=True, timeout=90, cwd=self.w.root)
+        self.assertEqual(r.returncode, 0, f"bin/hw {' '.join(args)}\n{r.stdout}{r.stderr}")
+        return r.stdout
+
+    def test_an_empty_profile_reaches_a_first_spawned_worker(self):
+        origin_before = self.w.git("ls-remote", "origin").stdout
+        self.assertIn("FIRST RUN", self.hw("start"))
+        self.hw("first-run", "sam")
+        self.assertIn("lock: held by this session", self.hw("start"))
+        self.hw("repo", "add", REPO, f"path={self.w.repo}", f"base={BASE}")
+        tid = int(self.hw("task", "add", "title=Add a maintainer line", "size=small").strip().lstrip("T"))
+        self.hw("brief", f"T{tid}", f"repo={REPO}", f"base={BASE}", "branch=docs/maintainer-line", "force")
+        brief = self.profile / "briefs" / f"T{tid}-{REPO}.md"
+        brief.write_text(FILL.sub("none", brief.read_text()))
+        self.w.script(default={"turns": []})
+        out = self.hw("spawn", f"T{tid}", f"repo={REPO}", f"base={BASE}", "branch=docs/maintainer-line", f"brief={brief}", "hat=build")
+        started = json.loads(next(line for line in out.splitlines() if line.startswith("{")))
+        worktree = self.w.repo.parent / ".worktrees" / REPO / "maintainer-line"
+        self.assertEqual(started["worktree"], str(worktree))
+        self.assertEqual(self.w.git("branch", "--show-current", cwd=worktree).stdout.strip(), "docs/maintainer-line")
+        self.assertEqual(len(self.w.herdr_calls("agent", "start")), 1)
+        self.assertEqual(self.w.git("branch", "--show-current", cwd=self.checkout).stdout.strip(), "profile/sam")
+        calls = self.checks.read_text().splitlines()
+        self.assertTrue(any(c.startswith("claude ") and "-n build-t" in c for c in calls), calls)  # the shims saw the worker start
+        self.assertEqual([c for c in calls if c.startswith("gh ") or re.search(r"(^| )-p( |$)", c)], [])  # no `gh auth`, `claude -p`
+        self.assertEqual(self.w.git("ls-remote", "origin").stdout, origin_before)  # nothing pushed
+
 
 per_runtime(globals(), Record, Brief, Spawn, Watch, Relay, Answers, Close, Lock, Merge, FourSteps)
 

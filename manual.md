@@ -14,8 +14,8 @@ what differs is under "Runtime differences" and nowhere else.
 
 **At the start of every session** `bin/hw start` comes first: do what it prints, nothing before it, whatever the user's
 first message is. On Claude Code a hook has run it and its output is in your context ("Herdwright session start");
-when it is not there, run it yourself. It says when the user is new (run the `onboarding` skill and nothing else until
-it's done), claims the lock (another live session holding it: the user chooses read-only or `bin/hw start
+when it is not there, run it yourself. It flags a first run (ask a name, then `bin/hw first-run <name>`; `onboarding` only on
+request), claims the lock (another live session holding it: the user chooses read-only or `bin/hw start
 --take-over`), warns when the checkout is on `main`, names the files to read now, and prints one digest of what needs attention, with problems found by `hw-crew`, `hw-guard`, `hw-core-sync`. Read it once and trust it, then greet the user with anything that needs them.
 
 ## One active Herdwright per profile

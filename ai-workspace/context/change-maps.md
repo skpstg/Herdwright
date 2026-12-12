@@ -67,19 +67,16 @@ settled counts for no turn (it would swallow the next turn's block). DONE is not
 copy carries Follow-ups and Learnings (T370). Every agent's state is taken once at the top of a look
 (`live_agents`) and its screen is read later, so before judging an idle/done turn from the screen the look takes
 the state again: if `state_change_seq` moved during the screen reads, it judges nothing and leaves the change to the
-next look (T364). The Claude Code transcript's last text (`turn_text`, which `turn_wait` uses to tell this turn's
-HW:WAITING) is read with the screen, before that re-check, and passed in: read later, a turn that ended in between
-would be judged by the next turn's text (T371). `cmd_spawn` commits the session row as `running` before it hands over the brief, so a look can
+next look (T364). `cmd_spawn` commits the session row as `running` before it hands over the brief, so a look can
 see a worker idle before its first prompt; that raises nothing (`is_young`).
 Lives in: `bin/hw: cmd_watch` — the look; `status_events, new_status_lines, status_blocks` — the status file;
-`settle_turn, turn_text, turn_wait, scan_working, parse_block, status_copy, block_known, record_block` — the screen at a turn's end; `lapse_tick, is_young` — no block;
+`settle_turn, scan_working, parse_block, status_copy, block_known, record_block` — the screen at a turn's end; `lapse_tick, is_young` — no block;
 `cmd_spawn` — the row, then the brief.
 Find all: `grep -n "def cmd_watch\|def settle_turn\|def new_status_lines\|def lapse_tick\|INSERT INTO sessions" bin/hw`
 Checked by: `tests/test_hw.py: HwTests.test_watch_reports_fast_turns_once_and_records_first_idle,
 test_a_first_turn_ending_mid_look_is_reported_from_the_status_file, test_a_later_turn_ending_mid_look_is_reported_from_the_status_file,
 test_a_reworded_screen_copy_of_a_status_question_is_no_second_question,
-test_a_status_question_read_after_its_turn_was_settled_does_not_swallow_the_next_turns_question,
-test_a_turn_is_judged_by_its_own_text_when_the_next_turn_ends_after_the_recheck`, `tests/test_e2e_wake.py`,
+test_a_status_question_read_after_its_turn_was_settled_does_not_swallow_the_next_turns_question`, `tests/test_e2e_wake.py`,
 `tests/test_e2e_loop.py: test_a_question_whose_screen_copy_is_reworded_is_reported_once`
 
 ## What the README says
@@ -90,3 +87,22 @@ ReadmeTests` — `README_SENTENCES`; `tests/test_hw_pretool.py: test_the_command
 `docs/reference.md` by path (`test_readme_claims.py: USER_DOCS`). Pointers to reference sections: `bin/lib/hwpublic.py: ScanError` message, `profile.template/profile.md`, `manual.md`,
 docstrings in `bin/lib/hwdeny.py` and `bin/lib/hwemployee.py`.
 Find all: `grep -rn "README" tests/*.py bin manual.md profile.template | grep -v write`
+
+## A new user (no profile): the first run
+Rule: no `profile.md` in the profile folder means a first run: `start` asks for one thing, a name, and
+`bin/hw first-run <name>` makes branch `profile/<name>` from `main` and a minimal profile on it (no template
+`projects.json`; `rules.md` from `templates/first-run-rules.md`; `setup_pending` in `config/settings.json`), committed
+and not pushed. Repos are added when a task names one (`bin/hw repo add`); the first sets `worktree_root` beside it.
+`start` shows SETUP PENDING from the first task until onboarding runs `bin/hw setup-done`. Onboarding runs on request.
+Lives in: `bin/hw: cmd_start` — `first_run_note`, no lock, and the SETUP PENDING line; `cmd_first_run`, `cmd_setup_done`,
+`cmd_repo`; `session_start_hook` — no start files; `require_profile` — guards `db`, `cmd_lock`, `cmd_ack`,
+`cmd_configure`, `cmd_name --set`, `cmd_repo`; `old_profile_variable_note` — an upgrade is not a new user;
+`coordinator_kit` — a temporary folder on OpenCode; `step_choice` seed, `store_config` seed and `install_runtime` —
+template settings before a profile; `projects` — no `config/projects.json`; `bin/hw-setup` — the "no profile yet" note;
+`manual.md` (session start), `.claude/skills/onboarding/SKILL.md` (description, step 3, wrap-up),
+`.claude/skills/new-task/SKILL.md` (branch naming, unknown repo, a needed account), README "Quick start", "Install" 5,
+"Your first task".
+Find all: `grep -rn "profile.md\").exists\|require_profile()\|first_run\|setup_pending\|FIRST RUN" bin; grep -n "first-run\|onboard" manual.md README.md bin/hw-setup`
+Checked by: `tests/test_hw_coordinator.py: StartTests`, `tests/test_hw.py: FirstRunTests, RepoAddTests`,
+`tests/test_hw_worker_rules.py: FirstRunRulesTests`, `tests/test_e2e_loop.py: FirstRun`,
+`tests/test_hw_rename.py: OldNamesInACheckout`, `tests/test_hw_setup.py`
