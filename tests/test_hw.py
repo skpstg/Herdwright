@@ -2262,6 +2262,15 @@ class RepoAddTests(unittest.TestCase):
         self.refused(["add", "app", f"path={self.app}", "base=develop"], f"{self.app} has no branch 'develop'")
         self.refused(["add", "app", f"path={self.app}"], "usage: hw repo add <name> path=<git repo> base=<branch>")
 
+    def test_a_folder_inside_a_repo_is_refused_naming_the_repos_top(self):
+        (self.app / "sub").mkdir()
+        self.refused(["add", "app", f"path={self.app / 'sub'}", "base=main"],
+                     f"{self.app / 'sub'} is inside the repo {self.app}: give its top folder")
+
+    def test_a_name_that_is_not_a_plain_name_is_refused(self):
+        for name in ("../x", "my app", "a/b", ".hidden"):
+            self.refused(["add", name, f"path={self.app}", "base=main"], f"'{name}' is not a repo name")
+
     def test_a_known_repo_is_not_overwritten(self):
         self.run_repo("add", "app", f"path={self.app}", "base=main")
         other = self.repo("code/other")

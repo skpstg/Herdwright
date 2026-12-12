@@ -212,6 +212,7 @@ def require_profile():
 
 
 PROFILE_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 FIRST_RUN_PROFILE = """# {name} — profile
 
 Made by `bin/hw first-run` on {date}, without the onboarding interview: it grows from the user's answers (the `learn`
@@ -784,8 +785,13 @@ def cmd_repo(args):
     name, path, base = args[1], expand(kv["path"]).resolve(), kv["base"]
     if entry := known.get("repos", {}).get(name):
         die(f"repo '{name}' is already recorded: {entry['path']}, base {entry.get('dev_base')}")
-    if hwlib.git(path, "rev-parse", "--is-inside-work-tree").returncode:
+    if not REPO_NAME.fullmatch(name):
+        die(f"'{name}' is not a repo name: letters, digits, '.', '_' or '-', starting with a letter or digit")
+    top = hwlib.git(path, "rev-parse", "--show-toplevel")
+    if top.returncode:
         die(f"{path} is not a git repo")
+    if Path(top.stdout.strip()).resolve() != path:  # a subfolder would put worktree_root inside the repo
+        die(f"{path} is inside the repo {Path(top.stdout.strip()).resolve()}: give its top folder")
     if not any(hwlib.git(path, "rev-parse", "--verify", "-q", ref).returncode == 0
                for ref in (f"refs/heads/{base}", f"refs/remotes/origin/{base}")):
         die(f"{path} has no branch '{base}'")
