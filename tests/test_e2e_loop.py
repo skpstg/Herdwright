@@ -300,6 +300,15 @@ class Watch(LoopCase):
         self.assertNotIn("[E", self.w.watch_ticks(2))
         self.assertEqual(len(self.w.rows("SELECT id FROM questions")), 1)
 
+    def test_a_question_whose_screen_copy_is_reworded_is_reported_once(self):
+        """Workers sum a question up in their status line and say it at length in the block; the screen also drops
+        code marks and wraps long lines. The block is the same asking, not a second question."""
+        self.w.started(BRANCH, turns=[[{"status": "needs-decision: Red or blue? I recommend red."},
+                                       {"block": "QUESTION", "text": "1. Should the `button` be red or blue? I would go with red,\n"
+                                                                     "   as the home page uses it already."}]])
+        self.reported_once(self.w.watch_once().stdout, "HW:QUESTION", "Q1: Red or blue? I recommend red.")
+        self.assertEqual(self.w.rows("SELECT question FROM questions"), [{"question": "Red or blue? I recommend red."}])
+
     def new_idle_worker(self):
         """A worker under three minutes old that is idle with nothing to report, as one that has not started on its
         brief yet is; a watcher was already running when it started, and has seen it idle."""
@@ -356,6 +365,15 @@ class Watch(LoopCase):
         self.assertIsNone(self.w.agent(s["agent"]))
         self.assertEqual(len(self.w.herdr_calls("workspace", "close")), 1)
         self.assertTrue((self.w.worktrees / REPO / "demo").is_dir())  # kept: review and QA read it
+
+    def test_a_screen_done_after_a_status_done_still_reports_its_learnings(self):
+        """A DONE is not paired with its status line: only the screen copy carries Follow-ups and Learnings."""
+        self.w.started(BRANCH, turns=[[{"status": "done: Added the greeting; pr=none; qa=ran the page"},
+                                       {"block": "DONE", "text": "Summary: Added a greeting to the home page\nPR: not raised\n"
+                                                                 "QA: ran the page, saw hello\nLearnings: run make before the tests"}]])
+        out = self.w.watch_ticks(2)
+        self.assertIn("status file: HW:DONE", out)
+        self.assertIn("Learnings: run make before the tests", out)
 
     def test_a_permission_prompt_is_reported_once(self):
         s = self.w.started(BRANCH, turns=[[{"pause": True}, {"dialog": PERMISSION_PROMPT}]])
@@ -524,6 +542,25 @@ class Answers(LoopCase):
         self.assertEqual(self.w.events("auto"), ["S1 asked Q1 again; the user has answered: the answer goes to it again from the record"])
         self.assertNotIn("[E", self.w.watch_ticks(3))
         self.assertEqual(len(self.w.agent(s["agent"])["prompts"]), 3)
+
+
+    def next_turn(self, *acts):
+        """Q1 asked in the worker's first turn, answered and prompted to it; its next turn does `acts`, and what the
+        watcher reports of that turn is returned."""
+        s = self.asked(ask("Red or blue?"), [{"say": "Thanks."}, {"pause": True}, *acts])
+        self.assertIn("recorded Q1", self.relay())
+        self.w.watch_ticks(1)
+        self.w.advance(s["agent"])
+        return self.w.watch_ticks(3)
+
+    def test_a_new_question_in_the_next_turn_is_recorded(self):
+        self.assertIn("Q2: Round or square corners?", self.next_turn(*ask("Round or square corners?")))
+        self.assertEqual(self.w.rows("SELECT id, status FROM questions"), [{"id": 1, "status": "answered"}, {"id": 2, "status": "open"}])
+
+    def test_a_screen_only_question_after_a_status_asked_turn_is_recorded(self):
+        out = self.next_turn({"block": "QUESTION", "text": "1. Round or square corners?"})
+        self.assertIn("Q2: Round or square corners?", out)
+        self.assertEqual(len(self.w.rows("SELECT id FROM questions")), 2)
 
 
 class Close(LoopCase):

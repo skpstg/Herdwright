@@ -2623,6 +2623,26 @@ def status_blocks(lines):
     return out
 
 
+def status_events(conn, s, alerts, events):
+    """Record the blocks of the lines a worker has appended to its status file since the last look and add their
+    events to `events`, each as soon as it is stored."""
+    mark = alerts.setdefault(s["id"], {}).get("status_lines", 0)
+    try:
+        for block in status_blocks(new_status_lines(s, alerts)):
+            alerts[s["id"]]["nudges"] = 0
+            alerts[s["id"]].pop("lapse", None)
+            report = record_block(conn, s, block, asked_again(conn, s, block, alerts[s["id"]], from_status=True))
+            conn.commit()  # stored and announced together: a later failure of this look keeps both
+            if block["kind"] in ("QUESTION", "BLOCKED"):  # this turn's asking, for status_copy
+                asked = alerts[s["id"]].setdefault("status_asked", {})
+                asked[block["kind"]] = asked.get(block["kind"], 0) + len(block["items"])
+            if report:
+                events.append(f"S{s['id']} T{s['task_id']} {s['agent']} · status file: HW:{block['kind']}\n{report}")
+    except Exception:
+        alerts[s["id"]]["status_lines"] = mark  # not stored: the next look reads these lines again
+        raise
+
+
 def same_words(text):
     """A question reduced to its words: case, spacing and the marks at its end do not make another question."""
     return " ".join(text.lower().split()).rstrip(" .?!:;")
@@ -2636,6 +2656,14 @@ def asked_before(conn, sid, text):
         return None
     open_first = conn.execute("SELECT id, status, question FROM questions WHERE session_id=? ORDER BY status='open' DESC, id", (sid,))
     return next((r for r in open_first if same_words(r["question"]) == words), None)
+
+
+def status_copy(asked, block):
+    """Whether a screen block is the copy of what the status file asked this turn (`asked`: items per kind). A worker
+    writes its status lines before it prints the block, in other words (a summary), and the screen drops code marks
+    and wraps lines, so the turn pairs them, not the words. A block with more items than were asked holds a new one."""
+    n = asked.get(block["kind"], 0)
+    return n > 0 and len(block["items"]) <= n
 
 
 def block_known(conn, s, block):
@@ -2767,6 +2795,7 @@ def settle_turn(conn, s, screen, alerts, line, seq, recent):
     next turn when it ends, or on the coordinator) is logged and wakes nobody, however long it lasts. `recent` is the
     screen's recent lines, read after `seq` was taken and before it was confirmed unchanged."""
     seen = alerts.setdefault(s["id"], {})
+    asked = seen.pop("status_asked", {})  # a turn end closes the turn's asking
     block = parse_block(recent or screen)
     wait = turn_wait(s, block)
     if wait:  # this turn's wait, whatever its words
@@ -2779,7 +2808,7 @@ def settle_turn(conn, s, screen, alerts, line, seq, recent):
         seen["block"], seen["nudges"] = block["fingerprint"], 0
         seen.pop("lapse", None)
         again = asked_again(conn, s, block, seen, from_status=False)
-        if block_known(conn, s, block):  # already reported from the worker's status file, or answered from the record
+        if status_copy(asked, block) or block_known(conn, s, block):  # reported from the status file, or answered from the record
             return None
         return f"{line}\n{record_block(conn, s, block, again)}"
     hit = limit_line(screen)
@@ -2813,7 +2842,7 @@ def scan_working(conn, s, alerts):
     seen.pop("lapse", None)
     seen.pop("waiting", None)
     again = asked_again(conn, s, block, seen, from_status=False)
-    if block_known(conn, s, block):
+    if status_copy(seen.pop("status_asked", {}), block) or block_known(conn, s, block):
         return None
     return f"S{s['id']} T{s['task_id']} {s['agent']} · new HW:{block['kind']} while still working\n{record_block(conn, s, block, again)}"
 
@@ -3168,18 +3197,7 @@ def cmd_watch(args):
                 key = s["id"]
                 for line in health_events(conn, s, a, state, alerts):
                     events.append(line)
-                mark = alerts.setdefault(s["id"], {}).get("status_lines", 0)
-                try:
-                    for block in status_blocks(new_status_lines(s, alerts)):
-                        alerts[s["id"]]["nudges"] = 0
-                        alerts[s["id"]].pop("lapse", None)
-                        report = record_block(conn, s, block, asked_again(conn, s, block, alerts[s["id"]], from_status=True))
-                        conn.commit()  # stored and announced together: a later failure of this look keeps both
-                        if report:
-                            events.append(f"S{s['id']} T{s['task_id']} {s['agent']} · status file: HW:{block['kind']}\n{report}")
-                except Exception:
-                    alerts[s["id"]]["status_lines"] = mark  # not stored: the next look reads these lines again
-                    raise
+                status_events(conn, s, alerts, events)
                 snapshot = {"state": state, "sequence": a.get("state_change_seq") if a else None}
                 if prev.get(key) != snapshot:
                     line = None

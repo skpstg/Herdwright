@@ -1238,6 +1238,50 @@ class HwTests(unittest.TestCase):
         line, _ = self.settle("HW:QUESTION\n1. Which greeting?", {})
         self.assertIsNone(line)
 
+    REWORDED = ("HW:QUESTION\n1. Should the button be red or blue? I would go with red, as the home\n"
+                "   page uses it already.\n")
+
+    def status_asked(self, *lines):
+        """A worker whose status file has `lines`, read by the watcher as one look does: (conn, session, alerts)."""
+        conn = self.session()
+        conn.execute("UPDATE sessions SET created_at=?", (self.z.now(),))
+        conn.commit()
+        self._conn = conn
+        s = conn.execute("SELECT * FROM sessions").fetchone()
+        self.z.STATUS_DIR.mkdir(parents=True)
+        (self.z.STATUS_DIR / "S1.log").write_text("".join(f"{line}\n" for line in lines))
+        alerts, events = {}, []
+        self.z.status_events(conn, s, alerts, events)
+        self.assertEqual(len(events), 1)
+        return conn, s, alerts
+
+    def questions(self, conn):
+        return [r["question"] for r in conn.execute("SELECT question FROM questions ORDER BY id")]
+
+    def test_a_reworded_screen_copy_of_a_status_question_is_no_second_question(self):
+        conn, _, alerts = self.status_asked("needs-decision: Red or blue? I recommend red.")
+        line, _ = self.settle(self.REWORDED, alerts)
+        self.assertIsNone(line)
+        self.assertEqual(self.questions(conn), ["Red or blue? I recommend red."])
+
+    def test_a_reworded_screen_copy_seen_while_working_is_no_second_question(self):
+        conn, s, alerts = self.status_asked("needs-decision: Red or blue? I recommend red.")
+        with patch.object(self.z, "WORKING_SCAN", 0), patch.object(self.z, "read_screen", return_value=self.REWORDED):
+            self.assertEqual([self.z.scan_working(conn, s, alerts) for _ in range(2)], [None, None])  # two looks
+        self.assertEqual(self.questions(conn), ["Red or blue? I recommend red."])
+
+    def test_two_status_questions_and_their_reworded_block_make_two_questions(self):
+        conn, _, alerts = self.status_asked("needs-decision: Red or blue?", "needs-decision: Round or square corners?")
+        line, _ = self.settle("HW:QUESTION\n1. Should the button be red, or\n   blue?\n2. Do the corners round off or stay square?\n", alerts)
+        self.assertIsNone(line)
+        self.assertEqual(self.questions(conn), ["Red or blue?", "Round or square corners?"])
+
+    def test_a_reworded_screen_copy_of_a_status_blocked_is_no_second_question(self):
+        conn, _, alerts = self.status_asked("blocked: need a login")
+        line, _ = self.settle("HW:BLOCKED\nI cannot go on without a login to the staging\nsite.\n", alerts)
+        self.assertIsNone(line)
+        self.assertEqual(self.questions(conn), ["BLOCKED: need a login"])
+
     def test_watch_reports_status_file_lines_while_working(self):
         conn = self.session()
         conn.execute("UPDATE sessions SET created_at=?", (self.z.now(),))
