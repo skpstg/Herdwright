@@ -54,7 +54,7 @@ tests, with the coordinator and the workers on Claude Code, then on OpenCode.
 | A small task's build finishes only on a test-first plan           | FourSteps.test_a_small_tasks_build_finishes_only_on_a_test_first_    |
 |                                                                   | plan                                                                 |
 | An empty profile reaches a first spawned worker: no interview, no | FirstRun.test_an_empty_profile_reaches_a_first_spawned_worker        |
-| account check, no push (Claude Code only)                         |                                                                      |
+| account check, no push; on OpenCode across the coordinator restart|                                                                      |
 """
 import json
 import os
@@ -64,7 +64,7 @@ import subprocess
 import sys
 import unittest
 
-from _e2e import BASE, FILL, HOME, REPO, RUN_HW, LoopCase, ask, done, per_runtime, store
+from _e2e import BASE, FILL, HOME, MODELS, REPO, RUN_HW, LoopCase, ask, done, per_runtime, store
 
 BRANCH = "task/demo"
 FINISH = {"run": ["{bin}/hw-employee", "finish"]}
@@ -847,8 +847,8 @@ class FourSteps(LoopCase):
 
 class FirstRun(LoopCase):
     """A newcomer's first run, in a throwaway copy of this checkout (core only, on `main`) with no profile: `first-run`
-    switches the copy's branch, never this one's. Claude Code only: on OpenCode the first run ends by restarting
-    `bin/hw coordinator`, which this world does not drive."""
+    switches the copy's branch, never this one's. On OpenCode the first run ends by quitting and running
+    `bin/hw coordinator` again: the walk opens a new coordinator session (`World.coordinator`) as that run leaves it."""
 
     def setUp(self):
         super().setUp()
@@ -864,11 +864,13 @@ class FirstRun(LoopCase):
             self.w.git(*args, cwd=self.checkout)
         self.profile = self.checkout / "profile"
         (self.profile / "config").mkdir(parents=True)
-        (self.profile / "config" / "settings.json").write_text(json.dumps({"runtime": "claude"}))  # what bin/hw-setup writes
+        (self.profile / "config" / "settings.json").write_text(json.dumps({"runtime": self.RUNTIME}))  # what bin/hw-setup writes
+        if self.RUNTIME == "opencode":
+            (self.profile / "config" / "opencode.json").write_text(json.dumps(MODELS["opencode"]))
         self.checks = self.w.root / "account-checks.log"
         shims = self.w.root / "shims"  # an account check or a push would be logged here
         shims.mkdir()
-        for tool in ("gh", "claude"):
+        for tool in ("gh", self.RUNTIME):
             (shims / tool).write_text(f'#!/bin/sh\necho "{tool} $*" >> {self.checks}\nexec {HOME / "tests" / "fakes" / "bin" / tool} "$@"\n')
             (shims / tool).chmod(0o755)
         self.env = self.w.env() | {"HW_PROFILE_DIR": str(self.profile), "PATH": f"{shims}{os.pathsep}{self.w.env()['PATH']}"}
@@ -882,7 +884,10 @@ class FirstRun(LoopCase):
     def test_an_empty_profile_reaches_a_first_spawned_worker(self):
         origin_before = self.w.git("ls-remote", "origin").stdout
         self.assertIn("FIRST RUN", self.hw("start"))
-        self.hw("first-run", "sam")
+        made = self.hw("first-run", "sam")
+        if self.RUNTIME == "opencode":
+            self.assertIn("quit and run `bin/hw coordinator` again", made)
+            self.env |= self.w.coordinator("restarted")
         self.assertIn("lock: held by this session", self.hw("start"))
         self.hw("repo", "add", REPO, f"path={self.w.repo}", f"base={BASE}")
         tid = int(self.hw("task", "add", "title=Add a maintainer line", "size=small").strip().lstrip("T"))
@@ -898,12 +903,14 @@ class FirstRun(LoopCase):
         self.assertEqual(len(self.w.herdr_calls("agent", "start")), 1)
         self.assertEqual(self.w.git("branch", "--show-current", cwd=self.checkout).stdout.strip(), "profile/sam")
         calls = self.checks.read_text().splitlines()
-        self.assertTrue(any(c.startswith("claude ") and "-n build-t" in c for c in calls), calls)  # the shims saw the worker start
-        self.assertEqual([c for c in calls if c.startswith("gh ") or re.search(r"(^| )-p( |$)", c)], [])  # no `gh auth`, `claude -p`
+        worker = {"claude": r"^claude .*-n build-t", "opencode": r"^opencode --server \S+ (--auto )?--session "}[self.RUNTIME]
+        self.assertTrue(any(re.search(worker, c) for c in calls), calls)  # the shims saw the worker start
+        one_shot = {"claude": r"(^| )-p( |$)", "opencode": r"^opencode (run|auth)( |$)"}[self.RUNTIME]
+        self.assertEqual([c for c in calls if c.startswith("gh ") or re.search(one_shot, c)], [])  # no `gh auth`, no one-shot run
         self.assertEqual(self.w.git("ls-remote", "origin").stdout, origin_before)  # nothing pushed
 
 
-per_runtime(globals(), Record, Brief, Spawn, Watch, Relay, Answers, Close, Lock, Merge, FourSteps)
+per_runtime(globals(), Record, Brief, Spawn, Watch, Relay, Answers, Close, Lock, Merge, FourSteps, FirstRun)
 
 if __name__ == "__main__":
     unittest.main()
