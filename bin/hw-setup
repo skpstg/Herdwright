@@ -1,11 +1,12 @@
 #!/bin/sh
-# hw-setup — check Herdwright's prerequisites and install its git guard hooks. Safe to re-run.
+# hw-setup — check Herdwright's prerequisites (with the install line of each missing one) and install its git guard hooks. Safe to re-run.
 chosen=
 case "$1" in
   -h|--help)
-    echo "hw-setup: check Herdwright's prerequisites (herdr, git, gh, python3 and one runtime: claude or opencode), install its"
-    echo "git guard hooks (core.hooksPath=hooks) and settle the runtime the install uses: the one that is installed; with"
-    echo "both or neither installed it asks (in a terminal), or takes it from --runtime. With a profile it also asks once,"
+    echo "hw-setup: check Herdwright's prerequisites (herdr, git, gh, python3 and one runtime: claude or opencode) and name"
+    echo "the line that installs each missing one (it installs nothing), install its git guard hooks"
+    echo "(core.hooksPath=hooks) and settle the runtime the install uses: the one that is installed; with both or"
+    echo "neither installed it asks (in a terminal), or takes it from --runtime. With a profile it also asks once,"
     echo "in a terminal, what to call the assistant. It asks nothing about models: sessions run on the runtime's own"
     echo "default until you tell the assistant otherwise (bin/hw configure). Safe to re-run; what is set stays."
     echo "  hw-setup [--runtime claude|opencode]"
@@ -14,12 +15,34 @@ case "$1" in
   ?*) echo "usage: hw-setup [--runtime claude|opencode]" >&2; exit 2;;
 esac
 cd "$(dirname "$0")/.." || exit 1
+# The line that installs a tool: on macOS the command docs/reference.md#install gives; elsewhere, untried, its site.
+install_line() {
+  if [ "$(uname -s)" = Darwin ]; then
+    case "$1" in
+      herdr) echo '`curl -fsSL https://releases.herdr.dev/app/install.sh | sh`';;
+      git) echo '`xcode-select --install`';;
+      gh) echo '`brew install gh`, then `gh auth login`';;
+      python3) echo '`brew install python@3.14`';;
+      claude) echo '`curl -fsSL https://claude.ai/install.sh | bash`, then run `claude` once to log in';;
+      opencode) echo '`curl -fsSL https://opencode.ai/v2/install | bash`';;
+    esac
+  else
+    case "$1" in
+      herdr) echo 'see https://herdr.dev';;
+      git) echo 'see https://git-scm.com';;
+      gh) echo 'see https://cli.github.com';;
+      python3) echo 'see https://www.python.org';;
+      claude) echo 'see https://code.claude.com/docs/en/setup';;
+      opencode) echo 'see https://opencode.ai/docs';;
+    esac
+  fi
+}
 missing=0
 for tool in herdr git gh python3; do
   if command -v "$tool" >/dev/null 2>&1; then
     echo "ok       $tool"
   else
-    echo "MISSING  $tool"; missing=1
+    echo "MISSING  $tool"; echo "         install: $(install_line "$tool")"; missing=1
   fi
 done
 # An install runs on one runtime, Claude Code or OpenCode: one of them is enough.
@@ -30,7 +53,9 @@ for runtime in claude opencode; do
   fi
 done
 if [ "$runtimes" -eq 0 ]; then
-  echo "MISSING  a runtime: claude (Claude Code) or opencode (OpenCode)"; missing=1
+  echo "MISSING  a runtime: claude (Claude Code) or opencode (OpenCode)"
+  echo "         install: $(install_line claude)"
+  echo "         or: $(install_line opencode)"; missing=1
 fi
 
 current=$(git config --get core.hooksPath)

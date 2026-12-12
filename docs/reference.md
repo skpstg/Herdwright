@@ -109,8 +109,9 @@ to a model. The tests show the manual says them; no test can promise a model fol
 
 ## What you need
 
-- [herdr](https://herdr.dev), `git`, the GitHub CLI `gh` and `python3`. `bin/hw-setup` names each one that is missing.
-  <!-- test: test_hw_setup.py::SetupCase.test_each_missing_tool_is_named_and_fails_the_run -->
+- [herdr](https://herdr.dev), `git`, the GitHub CLI `gh` and `python3`. `bin/hw-setup` names each one that is missing and
+  the line that installs it: on macOS the command below, elsewhere the tool's site.
+  <!-- test: test_hw_setup.py::SetupCase.test_each_missing_tool_is_named_with_its_install_line_and_fails_the_run; test_hw_setup.py::SetupCase.test_elsewhere_a_missing_tool_points_to_its_site -->
 - One runtime: Claude Code (`claude`) or OpenCode (`opencode`). An install uses one of them, for the coordinator and
   the workers alike.
   <!-- test: test_hw_setup.py::SetupCase.test_one_runtime_is_enough_and_none_fails_the_run; test_hw_coordinator.py::RuntimeTests.test_a_worker_runs_on_the_installs_runtime_unless_spawn_names_one -->

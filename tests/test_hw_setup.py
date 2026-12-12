@@ -5,6 +5,7 @@ this checkout's own git config."""
 import json
 import os
 import pty
+import re
 import shutil
 import subprocess
 import tempfile
@@ -37,9 +38,9 @@ class SetupCase(unittest.TestCase):
         r = subprocess.run(["git", "config", "--get", "core.hooksPath"], cwd=self.repo, env=self.env, capture_output=True, text=True)
         return r.stdout.strip()
 
-    def setup(self, missing=(), cwd=None, runtimes=("claude",), stdin=subprocess.DEVNULL, args=()):
+    def setup(self, missing=(), cwd=None, runtimes=("claude",), stdin=subprocess.DEVNULL, args=(), platform="Darwin"):
         """Run hw-setup with every required tool on PATH except `missing` (herdr, gh and claude are the fakes) and
-        with `runtimes` installed (opencode is a script that only knows its version)."""
+        with `runtimes` installed (opencode is a script that only knows its version), on `platform` (what uname says)."""
         tools = self.root / "tools"
         shutil.rmtree(tools, ignore_errors=True)
         tools.mkdir()
@@ -50,6 +51,8 @@ class SetupCase(unittest.TestCase):
         if "opencode" in runtimes:
             (tools / "opencode").write_text("#!/bin/sh\necho 'opencode v9.9.9 (fake)'\n")
             (tools / "opencode").chmod(0o755)
+        (tools / "uname").write_text(f"#!/bin/sh\necho {platform}\n")
+        (tools / "uname").chmod(0o755)
         return subprocess.run([str(self.repo / "bin" / "hw-setup"), *args], cwd=cwd or self.root, env=self.env | {"PATH": str(tools)},
                               capture_output=True, text=True, stdin=stdin)
 
@@ -60,18 +63,22 @@ class SetupCase(unittest.TestCase):
             self.assertRegex(r.stdout, rf"(?m)^ok +{tool}$")
         self.assertRegex(r.stdout, r"(?m)^ok +claude \(9\.9\.9 \(fake Claude Code\)\)$")
         self.assertNotIn("MISSING", r.stdout)
+        self.assertNotIn("install:", r.stdout)
         self.assertIn("git guard hooks installed (core.hooksPath=hooks)", r.stdout)
         self.assertEqual(self.hooks_path(), "hooks")
         self.assertIn("note     no profile yet: start Herdwright here (inside herdr): it asks you for a name, makes your profile "
                       "and asks for a first task. 'claude' on Claude Code,", r.stdout)
         self.assertNotIn("onboard", r.stdout)
 
-    def test_each_missing_tool_is_named_and_fails_the_run(self):
+    def test_each_missing_tool_is_named_with_its_install_line_and_fails_the_run(self):
+        reference = (HOME / "docs" / "reference.md").read_text()
         for tool in REQUIRED:
             with self.subTest(tool=tool):
                 r = self.setup(missing=[tool])
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertRegex(r.stdout, rf"(?m)^MISSING +{tool}\b")
+                self.assertRegex(r.stdout, rf"(?m)^MISSING +{tool}\n +install: `.+`")
+                command = re.search(r"install: `([^`]+)`", r.stdout)[1]
+                self.assertIn(f"`{command}`", reference)  # the macOS line the reference gives, word for word
                 self.assertEqual(len([line for line in r.stdout.splitlines() if line.startswith("MISSING")]), 1)
                 if tool != "git":  # the hooks are installed all the same (by git, when there is one)
                     self.assertEqual(self.hooks_path(), "hooks")
@@ -85,9 +92,16 @@ class SetupCase(unittest.TestCase):
         self.assertIn("'bin/hw coordinator' on OpenCode", r.stdout)
         r = self.setup(runtimes=())
         self.assertEqual(r.returncode, 1)
-        self.assertRegex(r.stdout, r"(?m)^MISSING +a runtime: claude \(Claude Code\) or opencode \(OpenCode\)$")
+        self.assertRegex(r.stdout, r"(?m)^MISSING +a runtime: claude \(Claude Code\) or opencode \(OpenCode\)\n"
+                                   r" +install: `curl -fsSL https://claude\.ai/install\.sh \| bash`, then run `claude` once to log in\n"
+                                   r" +or: `curl -fsSL https://opencode\.ai/v2/install \| bash`$")
         self.assertRegex(r.stdout, r"(?m)^MISSING +the runtime: Neither Claude Code nor OpenCode is installed, and an install uses one\. "
                                    r"Choose it: bin/hw-setup --runtime claude\|opencode$")
+
+    def test_elsewhere_a_missing_tool_points_to_its_site(self):
+        r = self.setup(missing=["gh"], platform="Linux")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"(?m)^MISSING +gh\n +install: see https://cli\.github\.com$")
 
     def profile_settings(self, settings=None):
         (self.repo / "profile" / "config").mkdir(parents=True, exist_ok=True)

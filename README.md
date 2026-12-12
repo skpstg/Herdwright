@@ -22,10 +22,10 @@ in [herdr](https://herdr.dev), each in its own git worktree with a written brief
 
 ## Start
 
-1. Install herdr, git, gh, python3 and Claude Code or OpenCode, and log in to GitHub.
+1. Clone Herdwright and check your tools: `git clone https://github.com/SumitKPandit/Herdwright.git ~/herdwright && cd ~/herdwright && bin/hw-setup`
    <!-- steps -->
-2. Clone Herdwright and run setup: `git clone https://github.com/SumitKPandit/Herdwright.git ~/herdwright && cd ~/herdwright && bin/hw-setup`
-   <!-- steps -->
+2. Run the install lines it prints, log in to GitHub (`gh auth login`) and rerun it.
+   <!-- test: test_hw_setup.py::SetupCase.test_each_missing_tool_is_named_with_its_install_line_and_fails_the_run; test_hw_setup.py::SetupCase.test_a_complete_machine_passes_and_gets_the_guard_hooks -->
 3. Start herdr, `cd ~/herdwright`, then the coordinator: `claude` on Claude Code, or `bin/hw coordinator` on OpenCode.
    Say hello, give it a name (no interview), and ask for a small change in one of your repositories: it asks
    only what that task needs.

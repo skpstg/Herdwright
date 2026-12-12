@@ -104,6 +104,8 @@ ReadmeTests` — `README_SENTENCES`; `tests/test_hw_pretool.py: test_the_command
 — its commands; `tests/test_hw_repo_instructions.py: test_no_shipped_file_calls_agents_md_the_manual`. Each opens `README.md` and
 `docs/reference.md` by path (`test_readme_claims.py: USER_DOCS`). Pointers to reference sections: `bin/lib/hwpublic.py: ScanError` message, `profile.template/profile.md`, `manual.md`,
 docstrings in `bin/lib/hwdeny.py` and `bin/lib/hwemployee.py`.
+A tool's install command lives twice: `docs/reference.md` "Install" step 1 and `bin/hw-setup: install_line` (macOS);
+`tests/test_hw_setup.py: test_each_missing_tool_is_named_with_its_install_line_and_fails_the_run` fails when they differ.
 Find all: `grep -rn "README" tests/*.py bin manual.md profile.template | grep -v write`
 
 ## A new user (no profile): the first run
