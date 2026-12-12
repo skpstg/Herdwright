@@ -15,7 +15,7 @@ Everything the coordinator does by rule is a script in `bin/`; the model is used
 | Module | Path | Purpose | Depends on | Entry point |
 |---|---|---|---|---|
 | hw | `bin/hw` | task DB, spawn, watch, relay, close, plan check, token figures and cap | hw-history, hwconductor, hwdeny, hwemployee, hwgates, hwlib, hwpr, hwtidy | `bin/hw help` |
-| hw-history | `bin/hw-history` | the one transcript reader: an incremental index of each session's tokens, tools and commands, the coordinator's use; `insights`: where one task's tokens went, read on demand; `bin/hw` loads it as a module (`load_sibling`) | hwlib | `hw-history --help` |
+| hw-history | `bin/hw-history` | the one transcript reader: an incremental index of each session's tokens, tools and commands, the coordinator's use; `insights`: where one task's tokens went, read on demand; `last_text`: the text a Claude Code turn ended with, which the watcher reads to tell this turn's HW:WAITING (`bin/hw: turn_wait`); `bin/hw` loads it as a module (`load_sibling`) | hwlib | `hw-history --help` |
 | hw-employee | `bin/hw-employee`, `bin/lib/hwemployee.py` | a hat session's skills and `finish` | hwlib | `hw-employee --help` |
 | hw-deny | `bin/hw-deny`, `bin/lib/hwdeny.py` | a hat's deny policy as a PreToolUse hook or OpenCode plugin | hwgates, hwlib, hwshell | hook |
 | hw-pretool | `bin/hw-pretool` | keeps the coordinator from doing the work itself | hwdeny, hwlib, hwshell | hook |

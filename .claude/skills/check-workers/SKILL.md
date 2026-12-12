@@ -32,8 +32,8 @@ repeat), and flags a usage limit and wakes me once. Each event it prints is
    - `STALL` / `USAGE without plan progress` / `still blocked` → `bin/hw-crew state <S>` (branch, dirty and
      unpushed counts, diffstat, PR, plan progress) and `bin/hw-plan progress T<id>` (exit 1 = a step ran past
      twice its estimate); use `bin/hw-crew peek <S>` only if those facts are not enough, then redirect the worker.
-     A worker's `HW:WAITING` (on its own background run) wakes no one; `STALL: waiting on …` means that run
-     outlasted the STALL time: read its screen to see whether it still runs.
+     A worker's `HW:WAITING` (on its own background run, or on you) is logged once and wakes no one, however
+     long it waits: no nudge, lapse or STALL follows it.
    - a worker's first event, or a plan you haven't checked → `bin/hw-plan lint T<id>`; send a plan with
      problems back before it goes further.
    - `Plan written` (a plan session's `HW:DONE`) → `bin/hw plan check T<id>`, read its rows against the brief's

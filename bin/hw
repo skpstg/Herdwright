@@ -2721,17 +2721,34 @@ def closes_on_done(conn, tid):
     return t["worktype"] == "review" or hats == {hwlib.ANALYST_HAT}
 
 
+def turn_wait(s, block):
+    """The HW:WAITING block this turn ended with, or None. Claude Code: the turn's last text, read from its transcript
+    (the screen can carry rows under the block that are not the turn's output). Otherwise, and when that text holds no
+    wait, the screen's last block (`block`) when nothing but chrome follows it. A Claude Code transcript that cannot be
+    read is a doubt, and a doubt raises no lapse: the screen's last HW:WAITING is taken as this turn's."""
+    sid = s["claude_session_id"]
+    claude = bool(sid) and not sid.startswith(history.OPENCODE_PREFIX)
+    said = history.last_text(history.default_paths()["claude_dir"], sid) if claude else None
+    told = parse_block(said) if said else None
+    if told and told["kind"] == "WAITING":
+        return told
+    if not (block and block["kind"] == "WAITING"):
+        return None
+    return block if not block["trailing"] or (claude and said is None) else None
+
+
 def settle_turn(conn, s, screen, alerts, line, seq):
     """A worker's turn ended (idle/done). Returns the event text for Herdwright, or None when the watcher
     dealt with it: a new HW block is recorded and surfaced; a usage limit wakes Herdwright once; no block at all is a
     protocol lapse, nudged by `lapse_tick` after a grace period (so a just-spawned worker that is idle only until it
-    reads its brief raises nothing). HW:WAITING (on its own background run, which starts its next turn when it ends) is
-    logged and wakes nobody; `health_events` still raises STALL if it waits with no plan progress."""
+    reads its brief raises nothing). This turn's HW:WAITING (`turn_wait`: on its own background run, which starts its
+    next turn when it ends, or on the coordinator) is logged and wakes nobody, however long it lasts."""
     seen = alerts.setdefault(s["id"], {})
     block = parse_block(read_screen(s["agent"], "recent-unwrapped", 150) or screen)
-    if block and block["kind"] == "WAITING" and not block["trailing"]:  # this turn's wait, whatever its words
+    wait = turn_wait(s, block)
+    if wait:  # this turn's wait, whatever its words
         seen.pop("lapse", None)
-        seen["block"], seen["nudges"], seen["waiting"] = block["fingerprint"], 0, " ".join(block["text"].split())
+        seen["block"], seen["nudges"], seen["waiting"] = wait["fingerprint"], 0, " ".join(wait["text"].split())
         log_event(conn, s["task_id"], "waiting", f"S{s['id']} waiting: {seen['waiting']}")
         return None
     seen.pop("waiting", None)  # this turn did not end with a wait: an old one still on screen is over
@@ -3269,14 +3286,14 @@ def hw_cli(args):
 
 
 def health_events(conn, s, a, state, alerts):
-    """Deterministic checks the watcher runs on every live session: no plan progress (while working, or idle waiting
-    on its own run: HW:WAITING), the task's token cap (token_cap_check), long blocks."""
+    """Deterministic checks the watcher runs on every live session: no plan progress while working (a worker idle on
+    HW:WAITING raises nothing: its wait was logged once, when it appeared), the task's token cap (token_cap_check),
+    long blocks."""
     out, seen = [], alerts.setdefault(s["id"], {})
     tag = f"S{s['id']} T{s['task_id']} {s['agent']}"
     now = datetime.now()
     started = datetime.strptime(s["created_at"], "%Y-%m-%d %H:%M")
-    waiting = state in ("idle", "done") and seen.get("waiting")
-    if state == "working" or waiting:
+    if state == "working":
         plans = session_plan_files(s)
         last = max([started] + [datetime.fromtimestamp(p.stat().st_mtime) for p in plans])
         idle = int((now - last).total_seconds() // 60)
@@ -3284,8 +3301,7 @@ def health_events(conn, s, a, state, alerts):
         producing = idle >= STALL_MINUTES and output_files_since(s["worktree"], time.time() - STALL_MINUTES * 60) > 0
         if idle >= STALL_MINUTES and not producing and seen.get("stall") != last.isoformat():
             seen["stall"] = last.isoformat()
-            out.append(f"{tag} · STALL: waiting on {waiting}, {what} for {idle} min (read its screen: is that still running?)"
-                       if waiting else f"{tag} · STALL: {what} for {idle} min while working (check for re-tooling or repeated work)")
+            out.append(f"{tag} · STALL: {what} for {idle} min while working (check for re-tooling or repeated work)")
     if state == "blocked":
         since = datetime.fromisoformat(seen.setdefault("blocked_since", now.isoformat()))
         if (now - since).total_seconds() >= 300 and not seen.get("block_reminded"):

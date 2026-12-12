@@ -950,9 +950,9 @@ class HwTests(unittest.TestCase):
             self.assertIsNone(self.z.scan_working(conn, s, alerts))  # throttled by WORKING_SCAN
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0], 1)
 
-    def test_a_worker_waiting_on_its_own_run_is_still_caught_when_it_stalls(self):
-        """A worker that ends its turn with HW:WAITING is idle and is not nudged: STALL is what catches one that waits
-        with no plan progress. An idle worker that is not waiting is left to the nudge."""
+    def test_a_worker_waiting_on_its_own_run_raises_no_stall_and_a_working_one_still_does(self):
+        """A worker that ends its turn with HW:WAITING is idle and is neither nudged nor reported as stalled: its wait
+        is logged once, when it appears. A working worker with no plan progress still raises STALL."""
         conn = self.session()
         s = conn.execute("SELECT * FROM sessions").fetchone()
         alerts = {}
@@ -967,9 +967,8 @@ class HwTests(unittest.TestCase):
             with patch.object(self.z, "read_screen", return_value=again):  # run 2, waited on in the same words
                 self.assertIsNone(self.z.settle_turn(conn, s, "", alerts, "S1 T1 qa → idle", 5))
             self.assertNotIn("lapse", alerts[s["id"]])
-            line, = self.z.health_events(conn, s, None, "idle", alerts)
-            self.assertIn("STALL: waiting on the full test suite, no plan file yet for ", line)
-            self.assertEqual(self.z.health_events(conn, s, None, "idle", alerts), [])  # once
+            self.assertEqual(self.z.health_events(conn, s, None, "idle", alerts), [])
+            self.assertEqual(self.z.health_events(conn, s, None, "idle", alerts), [])
             with patch.object(self.z, "read_screen", return_value="HW:QUESTION\n1. Which greeting?"):
                 self.z.settle_turn(conn, s, "", alerts, "S1 T1 qa → idle", 6)
             self.assertNotIn("waiting", alerts[s["id"]])  # a later block ends the wait
@@ -1057,6 +1056,97 @@ class HwTests(unittest.TestCase):
         self.assertIn("Q1: Which greeting?", line)
         self.assertEqual((tick, prompts), (None, []))
         self.assertNotIn("waiting", alerts[1])
+
+    # A turn's end line, then a CLI band row (a plugin's one-line bar that starts with a bullet), above the input box.
+    BAND = "\n✻ Worked for 2m\n\n● mode  $0.00  1m   Tab  Tab [-]"
+
+    def transcript(self, *texts, sid="0f0c1d2e-session"):
+        """The session is a Claude Code one (it has a session id) whose transcript's assistant texts are `texts`,
+        each followed by the lines Claude Code writes after a turn; with no texts there is no transcript file."""
+        self._conn = getattr(self, "_conn", None) or self.session()
+        self._conn.execute("UPDATE sessions SET claude_session_id=?", (sid,))
+        self._conn.commit()
+        home = self.root / "claude-home"
+        folder = home / "projects" / "-work-tree"
+        folder.mkdir(parents=True, exist_ok=True)
+        if texts:
+            lines = [{"type": "user", "message": {"role": "user", "content": "Start."}}]
+            for t in texts:
+                lines += [{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": t}]}},
+                          {"type": "system", "subtype": "stop_hook_summary"}, {"type": "system", "subtype": "turn_duration"}]
+            (folder / f"{sid}.jsonl").write_text("".join(json.dumps(l) + "\n" for l in lines))
+        env = patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_a_turn_after_a_wait_with_a_band_row_is_still_a_lapse(self):
+        alerts = {}
+        self.turn(self.WAIT + self.INPUT_BOX, alerts, 4)
+        later = self.WAIT + "\n⏺ The suite passed.\n\n⏺ Next step done.\n" + self.BAND + self.INPUT_BOX
+        line, tick, prompts = self.turn(later, alerts, 5)
+        self.assertEqual((line, tick[0], len(prompts)), (None, "nudge", 1))
+        self.assertNotIn("waiting", alerts[1])
+
+    def test_a_short_reply_after_a_wait_with_no_block_is_a_lapse(self):
+        alerts = {}
+        self.turn(self.WAIT + self.INPUT_BOX, alerts, 4)
+        later = self.WAIT + "\n✻ Worked for 2m\n\n⏺ Still running.\n" + self.BAND + self.INPUT_BOX
+        line, tick, prompts = self.turn(later, alerts, 5)
+        self.assertEqual((line, tick[0], len(prompts)), (None, "nudge", 1))
+        self.assertNotIn("waiting", alerts[1])
+
+    def test_a_wait_with_a_band_row_above_the_input_box_is_still_a_wait(self):
+        self.transcript("Started the run in the background.\n\nHW:WAITING\nthe full test suite")
+        alerts = {}
+        self.assertEqual(self.turn(self.WAIT + self.BAND + self.INPUT_BOX, alerts, 4), (None, None, []))
+        self.assertNotIn("lapse", alerts[1])
+        self.assertEqual(self.waits_logged(), ["S1 waiting: the full test suite"])
+
+    def test_a_wait_on_the_coordinator_with_a_band_row_is_a_wait(self):
+        self.transcript("HW:WAITING\nYour prompt for the step 7 slot")
+        alerts = {}
+        screen = "⏺ HW:WAITING\n  Your prompt for the step 7 slot\n" + self.BAND + self.INPUT_BOX
+        self.assertEqual(self.turn(screen, alerts, 4), (None, None, []))
+        self.assertNotIn("lapse", alerts[1])
+        self.assertEqual(self.waits_logged(), ["S1 waiting: Your prompt for the step 7 slot"])
+
+    def test_a_wait_repeated_in_the_next_turn_never_wakes_the_coordinator(self):
+        """A worker waits (turn 4), is prompted, and answers with the same block (turn 5): neither turn is a lapse."""
+        wait = "HW:WAITING\nthe full test suite"
+        self.transcript(wait)
+        alerts = {}
+        screen = self.WAIT + self.BAND + self.INPUT_BOX
+        self.assertEqual(self.turn(screen, alerts, 4), (None, None, []))
+        self.transcript(wait, wait)
+        screen = self.WAIT + self.BAND + "\n❯ Continue.\n\n" + self.WAIT + self.BAND + self.INPUT_BOX
+        self.assertEqual(self.turn(screen, alerts, 5), (None, None, []))
+        self.assertEqual(self.waits_logged(), ["S1 waiting: the full test suite"] * 2)
+
+    def test_an_unreadable_transcript_falls_back_to_the_screen_and_raises_no_lapse(self):
+        self.transcript()  # a session id, and no transcript file for it
+        alerts = {}
+        self.assertEqual(self.turn(self.WAIT + self.BAND + self.INPUT_BOX, alerts, 4), (None, None, []))
+        self.assertNotIn("lapse", alerts[1])
+
+    def test_a_turn_whose_transcript_ends_with_no_block_is_a_lapse(self):
+        """An old wait is on screen, and the transcript says this turn ended with plain text: a lapse, as today."""
+        self.transcript("HW:WAITING\nthe full test suite", "Still running.")
+        alerts = {}
+        later = self.WAIT + "\n✻ Worked for 2m\n\n⏺ Still running.\n" + self.BAND + self.INPUT_BOX
+        line, tick, prompts = self.turn(later, alerts, 5)
+        self.assertEqual((line, tick[0], len(prompts)), (None, "nudge", 1))
+        self.assertNotIn("waiting", alerts[1])
+
+    def test_a_long_wait_raises_no_stall(self):
+        """A worker idle on this turn's HW:WAITING past STALL_MINUTES, with no plan change and no new files: no line,
+        however often the watcher looks; the wait's one record is the `waiting` event logged when it appeared."""
+        alerts = {}
+        self.turn(self.WAIT + self.INPUT_BOX, alerts, 4)
+        s = self._conn.execute("SELECT * FROM sessions").fetchone()
+        with patch.object(self.z, "output_files_since", return_value=0), patch.object(self.z, "note_session_id"):
+            for _ in range(3):
+                self.assertEqual(self.z.health_events(self._conn, s, None, "idle", alerts), [])
+        self.assertEqual(self.waits_logged(), ["S1 waiting: the full test suite"])
 
     def test_parse_block_tells_a_blocks_own_turn_from_output_after_it(self):
         """A block is this turn's when nothing but chrome follows it: the input box and the footer under it, whatever
