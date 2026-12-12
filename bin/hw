@@ -2772,14 +2772,23 @@ def closes_on_done(conn, tid):
     return t["worktype"] == "review" or hats == {hwlib.ANALYST_HAT}
 
 
-def turn_wait(s, block):
-    """The HW:WAITING block this turn ended with, or None. Claude Code: the turn's last text, read from its transcript
-    (the screen can carry rows under the block that are not the turn's output). Otherwise, and when that text holds no
+def is_claude(s):
+    sid = s["claude_session_id"]
+    return bool(sid) and not sid.startswith(history.OPENCODE_PREFIX)
+
+
+def turn_text(s):
+    """The text a Claude Code session's last turn ended with, from its transcript (`history.last_text`); None when it
+    is unknown or the session is not a Claude Code one."""
+    return history.last_text(history.default_paths()["claude_dir"], s["claude_session_id"]) if is_claude(s) else None
+
+
+def turn_wait(s, block, said):
+    """The HW:WAITING block this turn ended with, or None. Claude Code: the turn's last text (`said`, `turn_text`; the
+    screen can carry rows under the block that are not the turn's output). Otherwise, and when that text holds no
     wait, the screen's last block (`block`) when nothing but chrome follows it. A Claude Code transcript that cannot be
     read is a doubt, and a doubt raises no lapse: the screen's last HW:WAITING is taken as this turn's."""
-    sid = s["claude_session_id"]
-    claude = bool(sid) and not sid.startswith(history.OPENCODE_PREFIX)
-    said = history.last_text(history.default_paths()["claude_dir"], sid) if claude else None
+    claude = is_claude(s)
     told = parse_block(said) if said else None
     if told and told["kind"] == "WAITING":
         return told
@@ -2788,17 +2797,18 @@ def turn_wait(s, block):
     return block if not block["trailing"] or (claude and said is None) else None
 
 
-def settle_turn(conn, s, screen, alerts, line, seq, recent):
+def settle_turn(conn, s, screen, alerts, line, seq, recent, said):
     """A worker's turn ended (idle/done). Returns the event text for Herdwright, or None when the watcher
     dealt with it: a new HW block is recorded and surfaced; a usage limit wakes Herdwright once; no block at all is a
     protocol lapse, nudged by `lapse_tick` after a grace period (so a just-spawned worker that is idle only until it
     reads its brief raises nothing). This turn's HW:WAITING (`turn_wait`: on its own background run, which starts its
     next turn when it ends, or on the coordinator) is logged and wakes nobody, however long it lasts. `recent` is the
-    screen's recent lines, read after `seq` was taken and before it was confirmed unchanged."""
+    screen's recent lines and `said` the transcript's last text (`turn_text`), both read after `seq` was taken and
+    before it was confirmed unchanged, so a later turn's output is never judged as this one's."""
     seen = alerts.setdefault(s["id"], {})
     asked = seen.pop("status_asked", {})  # a turn end closes the turn's asking
     block = parse_block(recent or screen)
-    wait = turn_wait(s, block)
+    wait = turn_wait(s, block, said)
     if wait:  # this turn's wait, whatever its words
         seen.pop("lapse", None)
         seen["block"], seen["nudges"], seen["waiting"] = wait["fingerprint"], 0, " ".join(wait["text"].split())
@@ -3216,9 +3226,10 @@ def cmd_watch(args):
                                 line += f" · prompt: {prompt}" if prompt else ""
                         elif state in ("idle", "done"):
                             recent = read_screen(s["agent"], "recent-unwrapped", 150)
+                            said = turn_text(s)
                             if (live_agents().get(s["pane_id"]) or {}).get("state_change_seq") != snapshot["sequence"]:
-                                continue  # its turn moved on during the screen reads: judge both together next look
-                            line = settle_turn(conn, s, screen, alerts, line, snapshot["sequence"], recent)
+                                continue  # its turn moved on during the reads: judge them together next look
+                            line = settle_turn(conn, s, screen, alerts, line, snapshot["sequence"], recent, said)
                             conn.commit()  # a block it recorded is stored with its announcement, like the status file's
                         hit = line and state not in ("idle", "done") and limit_line(screen)
                         if hit:
