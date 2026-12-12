@@ -100,7 +100,7 @@ to a model. The tests show the manual says them; no test can promise a model fol
   <!-- note: GitHub authentication -->
 - `herdr` is not found: open a new terminal after installing it, or add its bin directory to `PATH`.
   <!-- note: shell path -->
-- On OpenCode the coordinator does not seem to start: run `bin/hw coordinator`, not plain `opencode`, and say "run bin/hw start" if onboarding does not begin.
+- On OpenCode the coordinator does not seem to start: run `bin/hw coordinator`, not plain `opencode`, and say "run bin/hw start" if it does not ask for your name.
   <!-- note: OpenCode startup -->
 - A worker starts but does not get its brief: its guard did not stop the probe call; check `bin/hw status` and the worker's pane.
   <!-- note: worker startup -->
@@ -150,10 +150,16 @@ to a model. The tests show the manual says them; no test can promise a model fol
    and the commands it may run without asking you each time (`bin/hw`, herdr's agent and read commands, and
    `git status|log|add|commit`, `gh pr list|view`).
    <!-- steps -->
-5. Say hello. On Claude Code a hook of the session's start has already run `bin/hw start`, which found no profile
-   and sends the session to onboarding, whatever your first message is: it asks who you are, which repositories and
-   tools you use and how you work, and creates your profile on your own branch, `profile/<name>`.
-   <!-- test: test_hw_rename.py::OldNamesInACheckout.test_a_new_user_with_no_old_variable_is_still_sent_to_onboarding; test_hw_coordinator.py::StartTests.test_a_new_user_is_sent_to_onboarding_and_nothing_else_happens; test_hw_coordinator.py::StartTests.test_the_session_start_hook_sends_a_new_user_to_onboarding_whatever_the_first_message_is; test_hw_coordinator.py::StartTests.test_claude_code_runs_the_session_start_hook_once_and_once_per_start_file -->
+5. Say hello. On Claude Code a hook of the session's start has already run `bin/hw start`, which found no profile:
+   whatever your first message is, the coordinator asks you one thing, a short name, and runs `bin/hw first-run
+   <name>`. That makes your own branch, `profile/<name>`, and a minimal profile on it, committed there and not pushed.
+   Its rules tell workers to follow each repository's own branch names and commit messages, to push only their own
+   task branch, and to open a pull request only when you say so. Then it asks you for a first task. There is no
+   interview and no account check: the profile grows from your answers. From your first task on, each session start
+   reminds you that the account checks are still to do and offers an optional backup of your profile to a private
+   remote of your own: nothing is pushed unless you say yes. Say "set up my profile" to run the full onboarding, which
+   does them and ends the reminder.
+   <!-- test: test_hw_rename.py::OldNamesInACheckout.test_a_new_user_with_no_old_variable_is_asked_for_a_name; test_hw_coordinator.py::StartTests.test_a_new_user_on_opencode_is_asked_for_a_name_and_nothing_else_happens; test_hw_coordinator.py::StartTests.test_a_first_start_asks_for_a_name_and_nothing_else; test_hw_coordinator.py::StartTests.test_the_session_start_hook_starts_a_first_run_without_onboarding; test_hw_coordinator.py::StartTests.test_claude_code_runs_the_session_start_hook_once_and_once_per_start_file; test_hw.py::FirstRunTests.test_first_run_makes_the_profile_branch_and_a_minimal_profile; test_hw.py::FirstRunTests.test_the_first_run_profile_is_committed_on_its_branch_and_not_pushed; test_hw_worker_rules.py::FirstRunRulesTests.test_a_first_run_profile_gives_workers_the_follow_the_repo_rules; test_hw_coordinator.py::StartTests.test_a_first_run_marks_setup_pending_and_does_not_remind_yet; test_hw_coordinator.py::StartTests.test_a_first_run_profile_with_a_task_is_reminded_of_setup_at_start; test_hw_coordinator.py::StartTests.test_setup_done_ends_the_reminder -->
 
    Every later session starts the same way, a restarted one too: the hook runs `bin/hw start`, which takes the
    profile's lock for the session and prints the digest, and puts your profile and the lessons you taught in the
@@ -170,12 +176,14 @@ Setup asks nothing about models: see "Model, effort and sessions".
 
 ## Your first task
 
-After onboarding your profile knows at least one repository. Then:
+Your profile needs to know no repository yet. Then:
 <!-- steps -->
 
-1. Ask for something small in it, for example: "In `<repo>`, add a line to the README that says who maintains it. Base
-   branch `main`."
-   <!-- steps -->
+1. Ask for something small, for example: "In `<repo>`, add a line to the README that says who maintains it. Base
+   branch `main`." A repository the profile does not know yet: the coordinator asks for its path and base branch and
+   records it (`bin/hw repo add`). The first one puts worktrees in a `.worktrees` folder beside it; it says so and
+   names the command that moves them, `bin/hw repo worktrees --set <path>`.
+   <!-- test: test_hw.py::RepoAddTests.test_a_repo_is_recorded_with_its_path_and_base; test_hw.py::RepoAddTests.test_the_first_repo_puts_worktrees_beside_it_and_names_the_command_to_change_it; test_hw.py::RepoAddTests.test_the_worktree_folder_changes_with_one_command; test_hw_repo_instructions.py::ToolInsideItselfTests.test_new_task_records_an_unknown_repo_with_repo_add; test_e2e_loop.py::FirstRun.test_an_empty_profile_reaches_a_first_spawned_worker -->
 2. The coordinator records a task and writes a brief with a plan section; it asks you for anything the brief needs and
    does not have.
    <!-- test: test_e2e_loop.py::Record.test_a_task_is_recorded; test_hw.py::HwTests.test_brief_scaffold_and_spawn_refuses_placeholders -->
@@ -405,7 +413,7 @@ Review and QA by sessions that did not write the code, and the git hooks, do not
   refuses an OpenCode session that was not opened this way.
   <!-- test: test_hw_coordinator.py::KitTests.test_the_config_dir_holds_model_variant_permissions_instructions_and_the_guard; test_hw_coordinator.py::CommandTests.test_the_tui_opens_on_the_proven_session_and_the_server_and_record_end_with_it; test_hw_coordinator.py::CommandTests.test_a_session_whose_guard_is_not_live_is_never_opened; test_hw_coordinator.py::StartTests.test_start_refuses_an_opencode_session_the_coordinator_command_did_not_open -->
 - Session start is not a mechanism on OpenCode as it is on Claude Code. `bin/hw coordinator` loads your profile, your
-  lessons into the session as instructions, but `bin/hw start` (onboarding for a new user; the lock
+  lessons into the session as instructions, but `bin/hw start` (the first run for a new user; the lock
   and the digest) is run by the model on its first turn, because the manual tells it to. If the first answer shows no
   sign of it, say "run bin/hw start".
   <!-- note: the difference between the runtimes at session start; that the files are instructions: test_hw_coordinator.py KitTests.test_the_config_dir_holds_model_variant_permissions_instructions_and_the_guard -->
@@ -448,7 +456,7 @@ exists only on your profile branch. The hooks refuse a commit on `main` that tou
 | `AGENTS.md` | The repo file every agent here reads (`CLAUDE.md` imports it), kept by the `maintain-context` skill |
 | `playbook.md`, `failure-modes.md` | Lessons about tools and workflow, read when a spawn or a watcher event is handled (`new-task`, `check-workers`) |
 | `.claude/skills/` | The coordinator's workflows: onboarding, new-task, check-workers, relay, wrap-up, learn |
-| `templates/` | The worker rules and the brief skeleton |
+| `templates/` | The worker rules, the brief skeleton and the rules a first-run profile starts with |
 | `bin/hw` | The task database and herdr session driver (`bin/hw help`) |
 | `bin/hw-setup` | Prerequisite check, git guard hooks (`hooks/`), runtime |
 | `bin/hw-employee`, `bin/hw-deny` | Hats for workers (plan, build, review, qa, analyst): `hw spawn hat=`, `hw-employee finish`, each hat's deny policy |
@@ -456,7 +464,7 @@ exists only on your profile branch. The hooks refuse a commit on `main` that tou
 | `bin/hw-review` | The mechanical facts of a review and the check on its findings draft: `check-draft` refuses a review blocker that names no ground (`requirement`, `bug` or `rule <n>`) |
 | `bin/hw-core-sync` | Carries core improvements from your profile branch to `main` |
 | `bin/hw-public-push` | Refuses a push to a public remote that would publish a term from your deny-list |
-| `profile.template/` | The skeleton onboarding copies to `profile/` |
+| `profile.template/` | The skeleton `bin/hw first-run` and onboarding copy to `profile/` |
 
 <!-- test: test_readme_claims.py::ReadmeClaims.test_every_path_the_table_names_exists; test_hw_repo_instructions.py::ToolInsideItselfTests.test_one_manual_serves_both_runtimes; test_hw_worker_skills.py::FirstPromptTests.test_claude_code; test_hw_worker_skills.py::FirstPromptTests.test_opencode; test_hw_review.py::DraftTests.test_a_blocker_names_an_objective_ground; test_hw_gates.py::CoreSyncCheckTests.test_check_lists_unsynced_core_commits_and_exits_1 -->
 
