@@ -122,6 +122,7 @@ class ReadyMessageTests(unittest.TestCase):
         self.event("finish", f"S{sid} {hat}" + (f" {verdict}" if verdict else ""))
         if summary:
             self.event("done", summary)
+            self.conn.execute("UPDATE sessions SET summary=? WHERE id=?", (summary, sid))  # as record_block does
         return sid
 
     def normal(self, size="normal", plan=True):
@@ -192,6 +193,18 @@ class ReadyMessageTests(unittest.TestCase):
         self.event("merge", "chore/t20-greet 0000000000 into main; gate passed")  # a merge git no longer has
         self.conn.commit()
         self.assertIn("  Files: none recorded", self.ready()[0])
+
+    def test_files_come_from_herdwrights_checkout_once_the_worktree_is_removed(self):
+        """A wrap-up removes the worktree; `merge` merges into Herdwright's checkout unless told another folder."""
+        self.normal()
+        sha = hwlib.git(self.repo, "rev-parse", BRANCH).stdout.strip()
+        hwlib.git(self.repo, "merge", "-q", "--no-ff", "-m", "merge", BRANCH)
+        self.event("merge", f"{BRANCH} {sha[:10]} into main; gate passed")
+        self.conn.execute("UPDATE sessions SET worktree=?", (str(self.root / "removed"),))
+        self.conn.commit()
+        with patch.object(self.z, "HW_HOME", self.repo):
+            self.assertIn("  Files (2): README.md, greet.py", self.ready()[0])
+        self.assertIn("  Files: none recorded", self.ready()[0])  # a checkout that does not have the merge
 
     def test_a_small_task_needs_no_plan_session(self):
         self.normal(size="small", plan=False)
@@ -303,11 +316,63 @@ class ReadyMessageTests(unittest.TestCase):
         out, _ = self.ready()
         self.assertIn("  - follow-up: file a task for the escape helper", self.eyes(out))
 
+    def test_the_summary_is_kept_on_the_session_that_reported_it(self):
+        self.task()
+        build, qa = self.session("build"), self.session("qa", "clean")
+        rows = {sid: self.conn.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone() for sid in (build, qa)}
+        with patch.object(self.z, "done_tokens_line", return_value="Tokens: -"):
+            for sid, summary in ((qa, "QA clean: greeting shown"), (build, "Added a greeting")):  # reported out of order
+                self.z.record_block(self.conn, rows[sid], {"kind": "DONE", "items": [], "text": "x", "fields": {
+                    "Summary": summary, "PR": "none", "QA": "ran it", "Follow-ups": "none"}})
+        self.conn.commit()
+        out, _ = self.ready()
+        self.assertIn("What changed: Added a greeting (build round 1 of 1)", out)
+        self.assertEqual(self.part(out, "How QA proved it:"), "How QA proved it: clean (round 1 of 1): QA clean: greeting shown")
+
+    def test_older_records_match_a_done_to_the_session_it_closed_before(self):
+        """Tasks recorded before sessions.summary: a session's done event comes between its spawn and its close, and
+        may come before its finish (T342's build) or after another session's finish."""
+        self.task()
+        build, review, qa = self.session("build"), self.session("review", "clean"), self.session("qa", "clean")
+        for kind, text in (("spawn", f"S{build} build-t20 on repo"), ("done", "Added a greeting"),
+                           ("finish", f"S{build} build"), ("close", f"S{build} build-t20 closed"),
+                           ("spawn", f"S{review} review-t20 on repo"), ("spawn", f"S{qa} qa-t20 on repo"),
+                           ("finish", f"S{review} review clean"), ("finish", f"S{qa} qa clean"),
+                           ("done", "Review clean, 8/10"), ("close", f"S{review} review-t20 closed"),
+                           ("done", "QA clean: greeting shown"), ("close", f"S{qa} qa-t20 closed")):
+            self.event(kind, text)
+        self.conn.commit()
+        out, _ = self.ready()
+        self.assertIn("What changed: Added a greeting (build round 1 of 1)", out)
+        self.assertEqual(self.part(out, "How QA proved it:"), "How QA proved it: clean (round 1 of 1): QA clean: greeting shown")
+        self.conn.execute("DELETE FROM events WHERE text='QA clean: greeting shown'")  # QA never reported
+        self.conn.commit()
+        self.assertEqual(self.part(self.ready()[0], "How QA proved it:"), "How QA proved it: clean (round 1 of 1): none recorded")
+
+    def test_a_database_from_before_the_summary_column_gains_it(self):
+        self.task()
+        sid = self.session("build")
+        self.conn.execute("ALTER TABLE sessions DROP COLUMN summary")
+        self.conn.commit()
+        conn = self.z.db()
+        self.addCleanup(conn.close)
+        self.assertIsNone(conn.execute("SELECT summary FROM sessions WHERE id=?", (sid,)).fetchone()[0])
+
+    def test_follow_ups_that_say_none_are_not_recorded(self):
+        self.task()
+        s = self.conn.execute("SELECT * FROM sessions WHERE id=?", (self.session("build"),)).fetchone()
+        with patch.object(self.z, "done_tokens_line", return_value="Tokens: -"):
+            for i, nothing in enumerate(("None.", "none.", "N/A", "-", "None")):
+                self.z.record_block(self.conn, s, {"kind": "DONE", "items": [], "text": "x", "fields": {
+                    "Summary": f"Done {i}", "PR": "none", "QA": "ran it", "Follow-ups": nothing}})
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM events WHERE kind='follow-ups'").fetchone()[0], 0)
+
     # --- existing behaviour to protect
 
     def test_task_show_is_unchanged(self):
         self.normal()
-        out, code = self.run_hw(self.z.cmd_task, "show", "T20")
+        with patch.object(self.z, "db", return_value=self.conn):  # `task show` never closes its own connection
+            out, code = self.run_hw(self.z.cmd_task, "show", "T20")
         self.assertEqual((out, code), (SHOW.format(review=self.review_path()), 0))
 
 

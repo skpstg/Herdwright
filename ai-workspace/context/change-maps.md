@@ -52,12 +52,15 @@ Checked by: `tests/test_hw_worker_rules.py`, `tests/test_hw_worker_skills.py`, `
 
 ## A finished task's ready message
 Rule: `bin/hw ready T<id>` prints four parts from records only, the latest round of each hat ("round N of M"): what
-changed (build's `done` summary; files from read-only git: the merge commit the task's `merge` event names, else
-branch against base), how QA proved it (QA verdict and `done` summary), what review found (verdict, finding count,
+changed (build's summary; files from read-only git, in the worktree or, once removed, Herdwright's checkout: the
+merge commit the task's `merge` event names, else branch against base), how QA proved it (QA verdict and `done` summary), what review found (verdict, finding count,
 findings file), then up to three lines worth the user's eyes: review finding lines, QA report cases `skipped` or
-`blocked`, `follow-ups` events; "none recorded" / "nothing flagged" when a record is missing. A `done` event names no
-session: it belongs to the latest `finish` event before it. Changes no record (T375).
-Lives in: `bin/hw: cmd_ready, session_records, changed_files, qa_gaps`; `record_block` — the `follow-ups` event.
+`blocked`, `follow-ups` events; "none recorded" / "nothing flagged" when a record is missing. A session's summary is
+`sessions.summary` (set by `record_block`); a `done` event names no session, so for sessions recorded before that
+column it is the last `done` between the session's own `spawn` and `close` that no other session's `close` followed
+(a done may come before its `finish`, T342). Changes no record (T375).
+Lives in: `bin/hw: cmd_ready, ready_message, session_records, changed_files, merge_commit, qa_gaps`; `record_block` —
+`sessions.summary` and the `follow-ups` event.
 Find all: `grep -n "def cmd_ready\|def session_records\|def changed_files\|def qa_gaps\|'follow-ups'" bin/hw`
 Checked by: `tests/test_hw_ready.py: ReadyMessageTests`
 
@@ -75,7 +78,8 @@ screen only adds what the file lacks (`block_known`). A QUESTION or BLOCKED the 
 screen's next block of that kind, with no more items, its copy, whatever its words (`status_copy`: workers summarise
 the status line, the screen drops code marks and wraps); a turn end clears it, and a line read after its turn was
 settled counts for no turn (it would swallow the next turn's block). DONE is not paired: only its screen
-copy carries Follow-ups and Learnings (T370); `record_block` keeps Follow-ups as a `follow-ups` event `S<sid>: <text>` (T375). Every agent's state is taken once at the top of a look
+copy carries Follow-ups and Learnings (T370); `record_block` keeps Follow-ups as a `follow-ups` event `S<sid>: <text>` ("none", "None.", "-", "N/A" are not kept) and the
+Summary on `sessions.summary` (T375). Every agent's state is taken once at the top of a look
 (`live_agents`) and its screen is read later, so before judging an idle/done turn from the screen the look takes
 the state again: if `state_change_seq` moved during the screen reads, it judges nothing and leaves the change to the
 next look (T364). The Claude Code transcript's last text (`turn_text`, which `turn_wait` uses to tell this turn's

@@ -418,7 +418,8 @@ def db():
     cols = [r["name"] for r in conn.execute("PRAGMA table_info(sessions)")]
     # migrate DBs created before these columns existed
     for col, decl in [("external", "INTEGER NOT NULL DEFAULT 0"), ("model", "TEXT"), ("effort", "TEXT"), ("brief", "TEXT"), ("pr_state", "TEXT"),
-                      ("scratch", "TEXT"), ("pr_seen", "TEXT")]:
+                      ("scratch", "TEXT"), ("pr_seen", "TEXT"),
+                      ("summary", "TEXT")]:
         if col not in cols:
             conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} {decl}")
     hwlib.ensure_session_schema(conn)
@@ -1365,6 +1366,7 @@ def cmd_task(args):
 
 
 READY_EYES = 3  # the two or three lines most worth the user's eyes (T375, P1/P2)
+READY_FILES = 5  # file names shown in "What changed"; the rest are counted
 FINDING_LINE = re.compile(r"^\s*- (\[[^\]]+\] .+)$", re.M)  # a findings draft's `- [<tag>] path:line text`
 
 
@@ -1373,35 +1375,46 @@ def one_line(text, width=160):
     return first if len(first) <= width else first[:width - 1] + "…"
 
 
-def session_records(conn, tid, sid):
-    """(done summary, findings file) of session sid from the task's events, each None when not recorded. A done event
-    names no session: it belongs to the latest finish event before it (hw-employee finish, then the HW:DONE)."""
-    owner, done, findings = None, None, None
-    for e in conn.execute("SELECT kind, text FROM events WHERE task_id=? AND kind IN ('finish','done','findings') ORDER BY id", (tid,)):
-        if e["kind"] == "finish":
-            owner = e["text"].split()[0]
-        elif e["kind"] == "done" and owner == f"S{sid}":
-            done = e["text"]
-        elif e["kind"] == "findings" and e["text"].startswith(f"S{sid} ") and ": " in e["text"]:
+def session_records(conn, tid, s):
+    """(done summary, findings file) of session s, each None when not recorded. The summary is on the session
+    (record_block). Recorded before that, its done event is the last one between its own spawn and close events that
+    no other session's close came after (Herdwright closes a session right after its done)."""
+    tag, done, findings, inside, between = f"S{s['id']} ", s["summary"], None, False, None
+    for e in conn.execute("SELECT kind, text FROM events WHERE task_id=? AND kind IN ('spawn','close','done','findings') ORDER BY id", (tid,)):
+        ours = e["text"].startswith(tag)
+        if e["kind"] == "spawn" and ours:
+            inside = True
+        elif e["kind"] == "close":
+            done, inside, between = done or (between if ours else None), inside and not ours, None
+        elif e["kind"] == "done" and inside:
+            between = e["text"]
+        elif e["kind"] == "findings" and ours and ": " in e["text"]:
             findings = Path(e["text"].split(": ", 1)[1].strip())
     return done, findings
 
 
+def merge_commit(git, sha, into):
+    """The merge commit on `into` whose second parent is the branch head `sha` (a prefix), or None."""
+    for line in git("log", "--merges", "--ancestry-path", "--format=%H %P", f"{sha}..{into}").stdout.splitlines():
+        h, *parents = line.split()
+        if len(parents) > 1 and parents[1].startswith(sha):
+            return h
+    return None
+
+
 def changed_files(conn, tid, s):
-    """The files the task's branch changes, read-only from git in its worktree: once merged, the merge commit the task's
-    merge event names (its branch may be gone), else the branch against its base. None when git has neither."""
-    if not s or not Path(s["worktree"]).is_dir():
+    """The files the task's branch changes, read-only from git in its worktree, or in Herdwright's checkout (where
+    `merge` merges by default) once a wrap-up removed it: once merged, the merge commit the task's merge event names
+    (its branch may be gone), else the branch against its base. None when git has neither."""
+    if not s:
         return None
+    where = s["worktree"] if Path(s["worktree"]).is_dir() else str(HW_HOME)
     def git(*a):
-        return run(["git", "-C", s["worktree"], *a], check=False)
+        return run(["git", "-C", where, *a], check=False)
     merged = conn.execute("SELECT text FROM events WHERE task_id=? AND kind='merge' ORDER BY id DESC", (tid,)).fetchone()
-    if merged and (m := re.match(r"\S+ ([0-9a-f]{7,}) into ([^\s;]+)", merged["text"])):
-        for line in git("log", "--merges", "--ancestry-path", "--format=%H %P", f"{m[1]}..{m[2]}").stdout.splitlines():
-            h, *parents = line.split()
-            if len(parents) > 1 and parents[1].startswith(m[1]):
-                r = git("diff", "--name-only", f"{h}^1...{h}^2")
-                return r.stdout.split() if r.returncode == 0 else None
-    r = git("diff", "--name-only", f"{s['base']}...{s['branch']}")
+    m = merged and re.match(r"\S+ ([0-9a-f]{7,}) into ([^\s;]+)", merged["text"])
+    h = m and merge_commit(git, m[1], m[2])
+    r = git("diff", "--name-only", f"{h}^1...{h}^2" if h else f"{s['base']}...{s['branch']}")
     return r.stdout.split() if r.returncode == 0 else None
 
 
@@ -1420,22 +1433,30 @@ def cmd_ready(args):
     unfixed review findings, what QA could not check, the workers' follow-ups. Reads; changes no record."""
     if not args:
         die("ready <T>")
-    conn = db()
     tid = task_number(args[0])
-    t = get_task(conn, tid)
+    conn = db()
+    try:
+        print(ready_message(conn, tid, get_task(conn, tid)))
+    finally:
+        conn.close()  # tests run many commands in one process: an open connection warns into their output
+
+
+def ready_message(conn, tid, t):
+    """The text of `ready` for task t."""
     rounds = {hat: conn.execute("SELECT * FROM sessions WHERE task_id=? AND hat=? ORDER BY id", (tid, hat)).fetchall()
               for hat in ("plan", "build", "review", "qa")}
     latest = {hat: rs[-1] for hat, rs in rounds.items() if rs}
     def rnd(hat):
         return f"round {len(rounds[hat])} of {len(rounds[hat])}"
     def records(hat):
-        return session_records(conn, tid, latest[hat]["id"]) if hat in latest else (None, None)
+        return session_records(conn, tid, latest[hat]) if hat in latest else (None, None)
     lines = [f"T{tid} ready for you: {t['title']}"]
     done, _ = records("build")
     lines.append("What changed: " + (f"{one_line(done) or 'none recorded'} (build {rnd('build')})" if "build" in latest else "none recorded"))
     last = conn.execute("SELECT * FROM sessions WHERE task_id=? ORDER BY id DESC", (tid,)).fetchone()
     files = changed_files(conn, tid, last)
-    lines.append(f"  Files ({len(files)}): " + ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+    lines.append(f"  Files ({len(files)}): " + ", ".join(files[:READY_FILES])
+                 + (f" and {len(files) - READY_FILES} more" if len(files) > READY_FILES else "")
                  if files else "  Files: none recorded")
     eyes = []
     qa_done, qa_file = records("qa")
@@ -1465,7 +1486,7 @@ def cmd_ready(args):
     lines += [f"  - {e}" for e in eyes[:READY_EYES]] or ["  - nothing flagged"]
     if len(eyes) > READY_EYES:
         lines.append(f"  - and {len(eyes) - READY_EYES} more")
-    print("\n".join(lines))
+    return "\n".join(lines)
 
 
 def cmd_log(args):
@@ -2932,10 +2953,11 @@ def record_block(conn, s, block, again=()):
     if not conn.execute("SELECT 1 FROM events WHERE task_id=? AND kind='done' AND text=?", (tid, summary)).fetchone():
         log_event(conn, tid, "done", summary or "(no summary)")
     follow_ups = f.get("Follow-ups", "").strip()
-    if follow_ups and follow_ups.lower() not in ("none", "-") and not conn.execute(
+    if follow_ups.rstrip(".").lower() not in ("", "none", "-", "n/a") and not conn.execute(
             "SELECT 1 FROM events WHERE task_id=? AND kind='follow-ups' AND text=?", (tid, f"S{sid}: {follow_ups}")).fetchone():
         log_event(conn, tid, "follow-ups", f"S{sid}: {follow_ups}")  # kept for `ready` (T375)
-    conn.execute("UPDATE sessions SET status='finished', updated_at=? WHERE id=?", (now(), sid))
+    conn.execute("UPDATE sessions SET status='finished', summary=COALESCE(?, summary), updated_at=? WHERE id=?",
+                 (summary or None, now(), sid))  # whose summary it is, for `ready` (T375)
     out = [f"HW:DONE · {summary}"]
     url = re.search(r"https?://\S+", f.get("PR", ""))
     qa = f.get("QA", "").strip()
